@@ -10,7 +10,7 @@ use crate::core::trackers::{
     ActivityCheck, Craft, CraftTracker, ExperienceTracker, PassiveCraftTracker, PlantTracker, SatiationTracker,
     StaminaTracker,
 };
-use crate::core::types::{FoodBuffDesc, FoodState, Gather, Position, RawBuff, now};
+use crate::core::types::{EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now};
 use crate::sound::Sound;
 use crate::net::{Command, NetEvent, RelayPlayer, RelayState};
 
@@ -36,6 +36,19 @@ const GATHER_ALERT_QUIETS_IDLE: f64 = 60.0;
 pub struct Notification {
     pub title: String,
     pub body: String,
+    pub kind: NotificationKind,
+}
+
+/// Which setting decides whether a notification shows.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum NotificationKind {
+    /// Always shown (sounds, if any, are separate `Sound` events).
+    #[default]
+    Always,
+    /// A fish escaped from an ocean school (user request): shown, with
+    /// its sound, only when alerts for the rarity it awards are on
+    /// (`Settings::escaped_fish`); None = reward not known.
+    EscapedFish(Option<Rarity>),
 }
 
 pub struct Model {
@@ -63,6 +76,10 @@ pub struct Model {
     gather_alert_at: Option<f64>,
     /// Trade sessions already seen (alerted, or open at the first list).
     seen_trades: Option<std::collections::HashSet<String>>,
+    /// Fish that escaped from an ocean fish school, out right now.
+    pub escaped_fish: Vec<EscapedFish>,
+    /// Escaped fish already seen (alerted, or out at the first list).
+    seen_fish: Option<std::collections::HashSet<String>>,
     /// Filled market orders to collect, per region (money bag icon).
     pub market: Vec<crate::core::types::MarketCollect>,
     /// Relay only (`health_state`, max = stats value 0).
@@ -113,6 +130,8 @@ impl Model {
             gather_dead_handled: None,
             gather_alert_at: None,
             seen_trades: None,
+            escaped_fish: Vec::new(),
+            seen_fish: None,
             market: Vec::new(),
             health: None,
             max_health: None,
@@ -189,8 +208,12 @@ impl Model {
 
     /// Notification titled "<name>: <title>" (several characters).
     fn notify(&mut self, title: &str, body: String) {
+        self.notify_kind(title, body, NotificationKind::Always);
+    }
+
+    fn notify_kind(&mut self, title: &str, body: String, kind: NotificationKind) {
         let title = format!("{}: {title}", self.name());
-        self.notifications.push(Notification { title, body });
+        self.notifications.push(Notification { title, body, kind });
     }
 
     /// Events for another character are ignored.
@@ -237,6 +260,7 @@ impl Model {
             NetEvent::RelayLoaded => self.relay_loaded = true,
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
             NetEvent::MarketCollect(market) => self.market = market,
+            NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();
@@ -405,6 +429,26 @@ impl Model {
             let who = offer.from.unwrap_or_else(|| "A player".into());
             self.notify("Trade request", format!("{who} wants to trade"));
             self.sounds.push(Sound::TradeRequest);
+        }
+    }
+
+    /// A fish escaped from the ocean fish school (user request): one
+    /// notification per fish (each catch in the chase spawns the next
+    /// one), filtered by the rarity it awards in `AppState::flush`, which
+    /// also plays its sound. Fish already out in the first list (app
+    /// start, character added) aren't news.
+    fn handle_escaped_fish(&mut self, fish: Vec<EscapedFish>) {
+        let first = self.seen_fish.is_none();
+        let seen = self.seen_fish.get_or_insert_with(Default::default);
+        let new: Vec<_> = fish.iter().filter(|f| seen.insert(f.id.clone())).cloned().collect();
+        self.escaped_fish = fish;
+        if first || self.is_loading {
+            return;
+        }
+        for f in new {
+            let reward = f.reward.map(|r| format!(" · {}", r.name())).unwrap_or_default();
+            let left = f.ends_at.map(|end| format!(" · {} to catch it", duration_string(end - self.now))).unwrap_or_default();
+            self.notify_kind("Escaped fish", format!("{}{reward}{left}", f.name), NotificationKind::EscapedFish(f.reward));
         }
     }
 

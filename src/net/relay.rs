@@ -18,7 +18,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use super::RelayState;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
-    CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, RawBuff, TradeOffer, now,
+    CraftInfo, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity, RawBuff,
+    TradeOffer, now,
 };
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -27,6 +28,8 @@ const PORT_BASE: i64 = 3000;
 /// `buff_type_desc` ids: "Food Regen" (every food) and "Food Buffs" (extras).
 const FOOD_REGEN_TYPE: i64 = 1790361536;
 const FOOD_BUFFS_TYPE: i64 = 861783812;
+/// `placeable_desc` tag of the fish that escape from ocean fish schools.
+const ESCAPED_FISH_TAG: &str = "Ocean Fishing Fish";
 
 /// Refused for another reason than "still loading" (e.g. region not mirrored).
 const REFUSED_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -240,6 +243,14 @@ impl Feed {
         for id in self.store.rows("resource_growth_timer").filter_map(|r| r.get(3).and_then(int)) {
             q.insert(format!("SELECT * FROM resource_growth_recipe_desc WHERE id = {id}"));
         }
+        // Escaped fish: what catching it awards (interaction → output
+        // items → rarity). Two rounds; only fish types currently out.
+        for id in self.escaped_fish_rows().filter_map(|r| r.get(2).and_then(int)) {
+            q.insert(format!("SELECT * FROM placeable_interaction_desc WHERE placeable_id = {id}"));
+        }
+        for id in self.store.rows("placeable_interaction_desc").flat_map(interaction_outputs) {
+            q.insert(format!("SELECT * FROM item_desc WHERE id = {id}"));
+        }
         // Trade partner names.
         for row in self.store.rows("trade_session_state") {
             if let Some(id) = row.get(2).and_then(int) {
@@ -353,6 +364,53 @@ impl Feed {
             timer_duration,
             last_hit_at,
         })
+    }
+
+    /// `placeable_state` rows of escaped fish (`placeable_desc` tag
+    /// [`ESCAPED_FISH_TAG`]).
+    fn escaped_fish_rows(&self) -> impl Iterator<Item = &Vec<Value>> {
+        self.store.rows("placeable_state").filter(|row| {
+            let desc = row.get(2).and_then(int).and_then(|id| self.store.get("placeable_desc", &id.to_string()));
+            desc.and_then(|d| d.get(2)?.as_str()) == Some(ESCAPED_FISH_TAG)
+        })
+    }
+
+    /// Fish that escaped from an ocean fish school (user request): the
+    /// character's own placeables of tag "Ocean Fishing Fish"
+    /// (`placeable_desc` = [id, name, tag, tier, description, rarity, …]),
+    /// despawn time from `placeable_growth_timer` (like plants). Reward =
+    /// highest rarity among the items its interaction gives
+    /// (`placeable_interaction_desc` = [id, verb, placeable_id, …,
+    /// output_item_stacks (6) = [[item_id, quantity, …]], …] →
+    /// `item_desc` rarity, column 11); "default" (the knowledge item the
+    /// One That Got Away also gives) doesn't count.
+    fn escaped_fish(&self) -> Vec<EscapedFish> {
+        self.escaped_fish_rows()
+            .filter_map(|row| {
+                let id = key(row.first()?);
+                let placeable_id = row.get(2).and_then(int)?;
+                let desc = self.store.get("placeable_desc", &placeable_id.to_string())?;
+                let reward = self
+                    .store
+                    .rows("placeable_interaction_desc")
+                    .filter(|i| i.get(2).and_then(int) == Some(placeable_id))
+                    .flat_map(interaction_outputs)
+                    .filter_map(|item| self.store.get("item_desc", &item.to_string())?.get(11).and_then(tag))
+                    .filter_map(Rarity::from_tag)
+                    .max();
+                let ends_at = self.store.rows("placeable_growth_timer").find_map(|t| {
+                    (t.get(2).map(key).as_deref() == Some(id.as_str())).then_some(())?;
+                    let at = t.get(1)?.as_array()?;
+                    (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
+                });
+                Some(EscapedFish {
+                    id,
+                    name: desc.get(1).and_then(Value::as_str).unwrap_or("Escaped fish").to_string(),
+                    reward,
+                    ends_at,
+                })
+            })
+            .collect()
     }
 
     /// Started buffs: `active_buff_state.active_buffs[]` =
@@ -584,6 +642,9 @@ impl Feed {
             let Some(placeable_id) = row.get(2).and_then(int) else { continue };
             let Some(desc) = self.store.get("placeable_desc", &placeable_id.to_string()) else { continue };
             let Some(name) = desc.get(1).and_then(Value::as_str).map(str::to_string) else { continue };
+            if desc.get(2).and_then(Value::as_str) == Some(ESCAPED_FISH_TAG) {
+                continue;
+            }
             let tier = desc.get(3).and_then(int).unwrap_or(0);
             if name.starts_with("Growing ") {
                 growing.insert(id.clone());
@@ -604,6 +665,13 @@ impl Feed {
         self.growing_ids = growing;
         plants
     }
+}
+
+/// Item ids a `placeable_interaction_desc` row gives (column 6,
+/// `output_item_stacks` = [[item_id, quantity, …], …]).
+fn interaction_outputs(row: &Vec<Value>) -> Vec<i64> {
+    let stacks = row.get(6).and_then(Value::as_array).into_iter().flatten();
+    stacks.filter_map(|s| s.as_array()?.first().and_then(int)).collect()
 }
 
 /// `item_desc` tag (column 10, "Ingot") and tier (column 9).
@@ -634,6 +702,7 @@ pub struct RegionData {
     pub trades: Vec<TradeOffer>,
     /// Filled orders at this region's markets.
     pub market: Option<MarketCollect>,
+    pub escaped_fish: Vec<EscapedFish>,
 }
 
 pub enum RegionUpdate {
@@ -784,6 +853,7 @@ async fn session(
                     gather: feed.gather(),
                     trades: feed.trade_offers(),
                     market: feed.market(region),
+                    escaped_fish: feed.escaped_fish(),
                 }));
                 first_data = false;
             },
@@ -868,6 +938,43 @@ mod tests {
         feed.store.apply(&[update("resource_state", &["[102, 19, 0]"], &[])]);
         assert_eq!(sent(feed.sync_lookups()).len(), 2);
         assert!(feed.lookups.is_empty() && feed.pending.is_empty());
+    }
+
+    #[test]
+    fn escaped_fish_with_reward_and_timer() {
+        let mut feed = Feed::new("7".into());
+        // Rows seen live (region 14): an Azure Fleeing Fish next to a crop.
+        feed.store.apply(&[
+            update("placeable_state", &[], &["[900, 7, 333807239, 6]", "[901, 7, 55, 0]"]),
+            update("placeable_desc", &[], &[
+                r#"{"id": 333807239, "name": "Azure Fleeing Fish", "tag": "Ocean Fishing Fish", "tier": 4, "description": "", "rarity": [1, {}]}"#,
+                r#"{"id": 55, "name": "Growing Basic Embergrain", "tag": "Crop", "tier": 1, "description": "", "rarity": [1, {}]}"#,
+            ]),
+            update("placeable_growth_timer", &[], &["[3559492, [1, [1795970773781186]], 900, 615398645]"]),
+        ]);
+        // Only the crop is a plant.
+        assert_eq!(feed.plants(true).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
+        // Reward unknown until the interaction and its items are looked up.
+        assert!(feed.wanted_lookups().contains("SELECT * FROM placeable_interaction_desc WHERE placeable_id = 333807239"));
+        assert_eq!(feed.escaped_fish()[0].reward, None);
+        feed.store.apply(&[update("placeable_interaction_desc", &[], &[
+            "[1, \"Fish\", 333807239, [], [], [], [[71, 1, [0, []], [0, 0]], [72, 1, [0, []], [0, 0]]]]",
+        ])]);
+        assert!(feed.wanted_lookups().contains("SELECT * FROM item_desc WHERE id = 71"));
+        // Clever Centro (uncommon) + a knowledge item (default).
+        feed.store.apply(&[update("item_desc", &[], &[
+            "[71, \"Clever Centro\", \"\", 600, 0, 0, 0, \"\", \"\", 4, \"Fleeing Ocean Fish\", [2, {}]]",
+            "[72, \"Knowledge\", \"\", 0, 0, 0, 0, \"\", \"\", -1, \"Knowledge\", [0, {}]]",
+        ])]);
+        assert_eq!(
+            feed.escaped_fish(),
+            vec![EscapedFish {
+                id: "900".into(),
+                name: "Azure Fleeing Fish".into(),
+                reward: Some(Rarity::Uncommon),
+                ends_at: Some(1795970773.781186),
+            }]
+        );
     }
 
     #[test]

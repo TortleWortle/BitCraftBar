@@ -15,7 +15,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::core::types::{
-    CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff, TradeOffer,
+    CraftInfo, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
+    TradeOffer,
 };
 use serde_json::Value;
 
@@ -55,6 +56,9 @@ pub enum NetEvent {
     TradeOffers(Vec<TradeOffer>),
     /// Filled market orders to collect, per region (ascending), on change.
     MarketCollect(Vec<MarketCollect>),
+    /// Fish that escaped from an ocean fish school (all regions, by id),
+    /// on change.
+    EscapedFish(Vec<EscapedFish>),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -238,6 +242,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_satiation: Option<f64> = None;
     let mut last_trades: Option<Vec<TradeOffer>> = None;
     let mut last_market: Option<Vec<MarketCollect>> = None;
+    let mut last_fish: Option<Vec<EscapedFish>> = None;
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -345,6 +350,14 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_market.as_ref() != Some(&market) {
             emit(NetEvent::MarketCollect(market.clone()));
             last_market = Some(market);
+        }
+        // Escaped fish are placeables: in the region they spawned in.
+        let mut fish: Vec<EscapedFish> = data.values().flat_map(|d| d.escaped_fish.clone()).collect();
+        fish.sort_by(|a, b| a.id.cmp(&b.id));
+        fish.dedup_by(|a, b| a.id == b.id);
+        if last_fish.as_ref() != Some(&fish) {
+            emit(NetEvent::EscapedFish(fish.clone()));
+            last_fish = Some(fish);
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if !descs.is_empty() && descs != last_descs {

@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::core::status::HealthStatus;
 use crate::sound::Sound;
-use crate::settings::SoundSettings;
+use crate::core::types::Rarity;
+use crate::settings::{FishAlerts, SoundSettings};
 use crate::model::Model;
 use crate::ui::{
     AppState, MAX_RESULTS_SHOWN, Theme, button, craft_rows, divider, dot, group_thousands, section_title, status_color,
@@ -343,6 +344,41 @@ impl MainWindow {
             )
     }
 
+    /// Escaped fish alerts (user request): one checkbox per rarity the
+    /// fish awards, each switching its notification and sound.
+    fn fish_alerts(&self, alerts: &FishAlerts, theme: Theme) -> impl IntoElement {
+        let toggles = Rarity::FISH_REWARDS.into_iter().map(|rarity| {
+            let state = self.state.clone();
+            let on = alerts.enabled(Some(rarity));
+            div()
+                .id(("fish", rarity as usize))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .child(checkbox(on, theme))
+                .child(rarity.name())
+                .on_click(move |_, _, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        s.settings.escaped_fish.set(rarity, !on);
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(section_title("Escaped fish"))
+            .child(
+                div()
+                    .text_color(theme.secondary)
+                    .child("Ocean fishing: alert when a fish escapes (fleeing fish, scattering swimmers, wandering waterlife, fishy fugitives, the one that got away), by the rarity it awards."),
+            )
+            .child(div().flex().flex_wrap().gap_x_4().gap_y_1p5().children(toggles))
+    }
+
     /// "Characters" title with an *Add character* button; while adding,
     /// the username search (typed via key events, see `on_key`).
     fn picker(&self, state: &AppState, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -493,6 +529,8 @@ impl Render for MainWindow {
         }
         body.push(divider(theme).into_any_element());
         body.push(self.sounds(&state.settings.sounds, theme).into_any_element());
+        body.push(divider(theme).into_any_element());
+        body.push(self.fish_alerts(&state.settings.escaped_fish, theme).into_any_element());
         if let Some(release) = &state.update {
             body.push(divider(theme).into_any_element());
             body.push(update_row(release, theme).into_any_element());

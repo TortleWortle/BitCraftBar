@@ -17,7 +17,7 @@ use crate::core::skill::Skill;
 use crate::core::status::{HealthStatus, food_rgb, stamina_rgb};
 use crate::core::trackers::{Craft, TierSummary};
 use crate::core::types::{Gather, PlayerSummary};
-use crate::model::Model;
+use crate::model::{Model, NotificationKind};
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
 use crate::settings::{CharacterSettings, Settings};
@@ -189,16 +189,29 @@ impl AppState {
     /// reported.
     fn flush(&mut self) {
         let prefs = self.settings.sounds.clone();
+        let fish_alerts = self.settings.escaped_fish.clone();
         let mut names_changed = false;
         for m in &mut self.characters {
             for command in m.take_commands() {
                 let _ = self.net.send(command);
             }
-            for n in m.take_notifications() {
-                notifier::notify(n.title, n.body);
-            }
             let character = self.settings.characters.iter_mut().find(|c| c.user_id == m.user_id);
             let muted = character.as_ref().is_some_and(|c| c.muted);
+            for n in m.take_notifications() {
+                match n.kind {
+                    NotificationKind::Always => {}
+                    // Per rarity it awards: notification and sound.
+                    NotificationKind::EscapedFish(reward) => {
+                        if !fish_alerts.enabled(reward) {
+                            continue;
+                        }
+                        if !muted {
+                            crate::sound::play(Sound::EscapedFish, prefs.volume);
+                        }
+                    }
+                }
+                notifier::notify(n.title, n.body);
+            }
             for sound in m.take_sounds() {
                 let enabled = match sound {
                     Sound::CraftFinished => prefs.craft_finished,
@@ -206,6 +219,8 @@ impl AppState {
                     Sound::IdleFull => prefs.idle_full,
                     Sound::ResourceDepleted => prefs.resource_depleted,
                     Sound::TradeRequest => prefs.trade_request,
+                    // Played with its notification (above).
+                    Sound::EscapedFish => true,
                 };
                 if enabled && !muted {
                     crate::sound::play(sound, prefs.volume);

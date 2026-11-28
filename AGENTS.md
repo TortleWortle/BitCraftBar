@@ -186,7 +186,8 @@ loading. No notification or sound. Data: relay `closed_listing_state`
 invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
-settings**, the *Update available* row and Quit.
+settings**, the **escaped fish** alert toggles (see Notifications), the
+*Update available* row and Quit.
 **Character card** (300px, wraps; user request): the floating window's
 content (status line with current craft / gather target, stamina /
 health / food bars, plants / passive / crafts badge rows) plus **total
@@ -414,6 +415,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Passive craft finished | When a passive craft's computed end time passes (1s tick) or it's reported complete, once per craft. **Batched**: everything finishing in the same check is one notification. **Bulk debounce** (user request: bulk starts finish 5–10s apart): a finished craft waits while another craft of the **same item** (name) finishes within 20s (`PASSIVE_BATCH_GAP`; running with a known end; queued ones don't hold it), so a bulk is one "3× Cloth at Loom" when its last craft is done. Crafts already finished in the first list are silent. |
 | Resource depleted | User request. The gather target (see Gathering section) dies: **health reaches 0**, or a **fishing spot's timer reaches 0** (`Gather::is_dead`, checked on every update and the 1s tick). Once per resource (`gather_dead_handled`), only while it's still worked on (hit in the last 30s), and **only with stamina above 20%** (`GATHER_ALERT_STAMINA`; below that the player rests anyway and the idle / regen alerts cover it, user request). The went-idle alert in the next 60s is skipped (same news). Sound: see Sounds. |
 | Trade request | User request. Another player starts a trade with the character: a new `trade_session_state` row with the character as acceptor and status `sessionOffered`. "Trade request — <name> wants to trade" (initiator's `player_username_state`, "A player" until known). Once per session; sessions already open in the first list (app start, character added) are silent. Sound: see Sounds. **Unverified live** (no trade happened while building it; the query is accepted). |
+| Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Escaped fish*: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 
 Connection reports `healthy` when connected (instead of clearing) so a later
@@ -436,7 +438,9 @@ cooldown as the notification), and when **idle with stamina above 90%**
 time it becomes true), and when the **gathered resource is depleted**
 (user request; with the "Resource depleted" notification, same rules),
 and when **another player starts a trade** (user request; with the
-"Trade request" notification).
+"Trade request" notification). The **escaped fish** sound (four quick
+rising notes) has no checkbox here: it plays with its notification,
+which is switched per rarity (see Notifications).
 Each is a checkbox (all off by default) and applies to every character;
 a character's **Mute** button (its card) silences just that one
 (`CharacterSettings::muted`, checked in `AppState::flush`). Plus a
@@ -482,7 +486,7 @@ src/net/           Background Tokio runtime ("network" thread):
   relay.rs         SpacetimeDB relay, one feed per region: XP, stamina,
                    satiation, crafts, passive crafts, plants, food,
                    stats, health, position, online, username,
-                   trade offers, market orders to collect
+                   trade offers, market orders to collect, escaped fish
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -596,7 +600,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
@@ -782,6 +786,29 @@ game token was rejected: account risk, and the relay has the same data.
   `stored_coins` was 0 on every sell order). Per region: coins + other
   items summed (`MarketCollect`); the hub sends
   `NetEvent::MarketCollect` (regions ascending) on change.
+- **Escaped fish** (`Feed::escaped_fish`, user request; verified live
+  while ocean fishing): an action on a **frenzied** ocean school
+  (`extraction_recipe_desc.spawned_placeables`, 0.1–0.26% per action)
+  spawns a **placeable owned by the player** (`visible_to_others` false)
+  7–9 tiles away, so the existing `placeable_state` / `placeable_desc` /
+  `placeable_growth_timer` queries (plants) already carry it; tag
+  `Ocean Fishing Fish` (`ESCAPED_FISH_TAG`; excluded from plants). Its
+  growth timer is the **despawn time** (30s for the first, 120s after).
+  Catching it ("Fish" interaction, `placeable_interaction_desc`
+  `on_destroy_outcomes` 50/50) spawns the next one 10–15 tiles away, in
+  the same transaction as the delete. The chain per tier (prefix =
+  tier: Briny T1, Muddy, Greenhorn, Azure, Rocky, Vibrant, Mossy, Murky,
+  Abyssal, Divine T10), with what each awards: Fleeing Fish → Clever
+  (uncommon), Scattering Swimmers → Determined (rare), Wandering
+  Waterlife → Quick (epic), Fishy Fugitives → Impressive (legendary),
+  The … One That Got Away → The X That Got Away (mythic) + a knowledge
+  item (rarity default). The placeable's own rarity (1, 2, 4, 5, 6)
+  isn't the reward's, so the reward is looked up: lookups
+  `placeable_interaction_desc WHERE placeable_id = …` (output_item_stacks,
+  column 6) → `item_desc WHERE id = …` (rarity, column 11; enum default,
+  common, uncommon, rare, epic, legendary, mythic). The hub merges all
+  regions (`NetEvent::EscapedFish`). Other players' escaped fish are
+  theirs (seen live: same region, other owners).
 - **Plant growth** (`Feed::plants`): `placeable_growth_timer` =
   [scheduled_id, scheduled_at (sum: 0 Interval, **1 Time** = growth end),
   entity_id (the plant), growth_recipe_id] is public and gives the
@@ -856,6 +883,22 @@ connection. Replaced by the relay (user request).
   after). Hidden when not worked on for 5 min. Percent done is still
   rounded down so it never shows 100% early. Badges' hover text and the
   popup's craft rows have no time left.
+- **Stamina refills** (user request): next to the craft time left (same
+  places: normal `65% · 12m · 1x`, compact `12m left · 1x` in the bar,
+  main window card), how many times the player has to refill stamina to
+  finish the current craft: `0x` = the current stamina is enough, `1x` =
+  one full bar more, etc. (`Craft::stamina_refills`: needed = progress
+  left × stamina per progress; refills = ceil((needed − current) / max)).
+  Stamina per progress is **measured**, not from the recipe
+  (`crafting_recipe_desc.stamina_requirement` is per action, and progress
+  per action depends on tool power and crits): stamina changes within 3s
+  of the player's own progress samples on that craft (last 5 min), over
+  the progress made (`stamina_per_progress`; rests and other work have no
+  samples nearby, so they don't count; scaled n/(n−1) because the first
+  sample's own action is spent but not in the measured progress). Same
+  data requirement as the time estimate; hidden when not worked on for
+  5 min. Assumes every refill is a full bar; regen between actions is
+  netted in.
 - A craft is **active** if it progressed in the last 30s; otherwise "Paused".
 - **Finished crafts stay listed until collected** (user report: they
   didn't show). The relay keeps a finished craft's
@@ -902,8 +945,9 @@ connection. Replaced by the relay (user request).
   screen), `BITCRAFT_NO_NOTIFY=1` (suppress notifications). `cargo test` for
   the core rules and date parsing.
 - **Settings file**: `characters` (per character: `user_id`, `username`,
-  `muted`, `floating_window`, `floating_origin`, `floating_compact`) and
-  `sounds`. The
+  `muted`, `floating_window`, `floating_origin`, `floating_compact`),
+  `sounds` and `escaped_fish` (per reward rarity: `uncommon` … `mythic`,
+  default on). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

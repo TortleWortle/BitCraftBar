@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::types::Rarity;
+
 /// The original user's character; change it with the character search.
 pub const DEFAULT_USER_ID: &str = "648518346633885895";
 
@@ -12,6 +14,8 @@ pub struct Settings {
     pub characters: Vec<CharacterSettings>,
     #[serde(default)]
     pub sounds: SoundSettings,
+    #[serde(default)]
+    pub escaped_fish: FishAlerts,
 }
 
 /// One tracked character.
@@ -67,11 +71,58 @@ impl Default for SoundSettings {
     }
 }
 
+/// Escaped fish alerts (notification + sound; user request), per rarity
+/// of the fish catching it awards. All on by default.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FishAlerts {
+    pub uncommon: bool,
+    pub rare: bool,
+    pub epic: bool,
+    pub legendary: bool,
+    pub mythic: bool,
+}
+
+impl Default for FishAlerts {
+    fn default() -> Self {
+        Self { uncommon: true, rare: true, epic: true, legendary: true, mythic: true }
+    }
+}
+
+impl FishAlerts {
+    fn field(&mut self, rarity: Rarity) -> Option<&mut bool> {
+        Some(match rarity {
+            Rarity::Uncommon => &mut self.uncommon,
+            Rarity::Rare => &mut self.rare,
+            Rarity::Epic => &mut self.epic,
+            Rarity::Legendary => &mut self.legendary,
+            Rarity::Mythic => &mut self.mythic,
+            Rarity::Common => return None,
+        })
+    }
+
+    /// Alert for a fish awarding `reward`? Unknown (not looked up) or
+    /// common (no escaped fish awards it): when any alert is on.
+    pub fn enabled(&self, reward: Option<Rarity>) -> bool {
+        match reward.and_then(|r| self.clone().field(r).copied()) {
+            Some(on) => on,
+            None => self.uncommon || self.rare || self.epic || self.legendary || self.mythic,
+        }
+    }
+
+    pub fn set(&mut self, rarity: Rarity, on: bool) {
+        if let Some(f) = self.field(rarity) {
+            *f = on;
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             characters: vec![CharacterSettings { user_id: DEFAULT_USER_ID.into(), ..Default::default() }],
             sounds: SoundSettings::default(),
+            escaped_fish: FishAlerts::default(),
         }
     }
 }
@@ -137,6 +188,21 @@ mod tests {
         assert!(c.floating_window && !c.muted);
         assert_eq!(c.floating_origin, Some((10.0, 20.0)));
         assert_eq!(s.sounds.volume, 0.3);
+        // Older files have no escaped fish settings: all on.
+        assert!(Rarity::FISH_REWARDS.iter().all(|r| s.escaped_fish.enabled(Some(*r))));
+    }
+
+    #[test]
+    fn fish_alerts_per_rarity() {
+        let mut a = FishAlerts::default();
+        a.set(Rarity::Uncommon, false);
+        assert!(!a.enabled(Some(Rarity::Uncommon)) && a.enabled(Some(Rarity::Mythic)));
+        // Unknown reward: alerts while any rarity is on.
+        assert!(a.enabled(None));
+        for r in Rarity::FISH_REWARDS {
+            a.set(r, false);
+        }
+        assert!(!a.enabled(None));
     }
 
     #[test]

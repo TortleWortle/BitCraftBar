@@ -289,6 +289,64 @@ pub struct MarketCollect {
     pub items: i64,
 }
 
+/// The game's `Rarity` (schema order: default, common, uncommon, rare,
+/// epic, legendary, mythic; the relay sends the index as a sum tag).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Rarity {
+    Common = 1,
+    Uncommon = 2,
+    Rare = 3,
+    Epic = 4,
+    Legendary = 5,
+    Mythic = 6,
+}
+
+impl Rarity {
+    /// The rarities an escaped fish can award, lowest first.
+    pub const FISH_REWARDS: [Rarity; 5] = [Rarity::Uncommon, Rarity::Rare, Rarity::Epic, Rarity::Legendary, Rarity::Mythic];
+
+    /// Sum tag → rarity; None for "default" (0) and unknown tags.
+    pub fn from_tag(tag: i64) -> Option<Self> {
+        Some(match tag {
+            1 => Rarity::Common,
+            2 => Rarity::Uncommon,
+            3 => Rarity::Rare,
+            4 => Rarity::Epic,
+            5 => Rarity::Legendary,
+            6 => Rarity::Mythic,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Rarity::Common => "Common",
+            Rarity::Uncommon => "Uncommon",
+            Rarity::Rare => "Rare",
+            Rarity::Epic => "Epic",
+            Rarity::Legendary => "Legendary",
+            Rarity::Mythic => "Mythic",
+        }
+    }
+}
+
+/// A fish that escaped from an ocean fish school (user request): a
+/// placeable of tag "Ocean Fishing Fish" owned by the character, e.g.
+/// "Azure Fleeing Fish", "… Scattering Swimmers", "… Wandering
+/// Waterlife", "… Fishy Fugitives", "The … One That Got Away". It
+/// disappears when its timer runs out (30s / 120s) or when it's caught.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EscapedFish {
+    /// The placeable's entity id.
+    pub id: String,
+    pub name: String,
+    /// Rarity of the fish it awards when caught (Fleeing Fish → Uncommon,
+    /// …, One That Got Away → Mythic). None until looked up.
+    pub reward: Option<Rarity>,
+    /// When it swims off (relay `placeable_growth_timer`).
+    pub ends_at: Option<f64>,
+}
+
 /// How long after the last hit a gather target still shows (hits come
 /// every ~1–2s; a bar that blinks between them was "flickery" before).
 pub const GATHER_WINDOW: f64 = 30.0;

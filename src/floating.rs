@@ -406,6 +406,12 @@ fn current_work(m: &Model) -> Option<Work> {
     m.active_craft().or_else(|| m.crafts.last_worked.clone()).map(Work::Craft)
 }
 
+/// Stamina refills a craft still needs: "0x" = the current stamina
+/// finishes it (`Craft::stamina_refills`).
+fn refills_string(n: u32) -> String {
+    format!("{n}x")
+}
+
 pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
     let now = m.now;
     let shown = shown_report(m);
@@ -439,11 +445,15 @@ pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
                         .flex()
                         .gap_2()
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().flex_1().child(c.name.clone()))
-                        // Rough time left (user request): "65% · 12m".
-                        .child(div().flex_none().child(match c.eta_left(now) {
-                            Some(left) => format!("{} · {}", c.percent_string(), rough_duration_string(left)),
-                            None => c.percent_string(),
-                        })),
+                        // Rough time left and stamina refills (user
+                        // request): "65% · 12m · 1x".
+                        .child(div().flex_none().child(
+                            std::iter::once(c.percent_string())
+                                .chain(c.eta_left(now).map(rough_duration_string))
+                                .chain(c.stamina_refills(&m.stamina, now).map(refills_string))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        )),
                 )
                 .child(div().flex().child(bar(c.fraction(), gpui::rgb(CRAFT_RGB), theme)))
         }))
@@ -886,8 +896,15 @@ fn compact_bars(m: &Model, shown: Option<Report>, theme: Theme) -> impl IntoElem
     );
     let work = match current_work(m) {
         Some(Work::Craft(c)) => {
-            // Rough time left inside the bar (user request).
-            let left = c.eta_left(m.now).map(|s| format!("{} left", rough_duration_string(s))).unwrap_or_default();
+            // Rough time left and stamina refills inside the bar (user
+            // request): "12m left · 1x".
+            let left = c
+                .eta_left(m.now)
+                .map(|s| format!("{} left", rough_duration_string(s)))
+                .into_iter()
+                .chain(c.stamina_refills(&m.stamina, m.now).map(refills_string))
+                .collect::<Vec<_>>()
+                .join(" · ");
             let bar = labeled_bar(c.fraction(), gpui::rgb(CRAFT_RGB), left, theme.text, theme).into_any_element();
             cell(c.name.clone(), theme.text, Some(c.percent_string()), bar).into_any_element()
         }

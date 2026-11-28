@@ -282,6 +282,26 @@ impl Craft {
         (recent && !self.is_complete()).then(|| (end - now).max(0.0))
     }
 
+    /// Times the player has to refill stamina to finish this craft
+    /// (user request): 0 = the current stamina is enough. Cost = stamina
+    /// spent per progress at the player's own recent work (see
+    /// [`stamina_per_progress`]), so tool power, crits and cost buffs are
+    /// in it; each refill counts as a full bar. None while unknown, done,
+    /// or not worked on for `ETA_WINDOW`.
+    pub fn stamina_refills(&self, stamina: &StaminaTracker, now: f64) -> Option<u32> {
+        let recent = self.worked_at.is_some_and(|t| now - t <= ETA_WINDOW);
+        if !recent || self.is_complete() {
+            return None;
+        }
+        let per_progress = stamina_per_progress(&self.samples, &stamina.samples, now)?;
+        let (current, max) = (stamina.stamina?, stamina.reported_max.or(stamina.max)?);
+        let needed = (self.total - self.progress).max(0) as f64 * per_progress;
+        if needed <= current {
+            return Some(0);
+        }
+        (max > 0.0).then(|| ((needed - current) / max).ceil() as u32)
+    }
+
     /// Own progress at `now`: new sample, and a new estimated end when it
     /// differs enough from the current one. Between re-anchors the shown
     /// time just counts down, so it doesn't jump with every action.
@@ -299,6 +319,34 @@ impl Craft {
             self.eta_end = Some(estimate);
         }
     }
+}
+
+/// A stamina change counts toward a craft when it's this close to one of
+/// the player's own progress updates on it (they arrive separately).
+const STAMINA_MATCH: f64 = 3.0;
+
+/// Stamina spent per unit of progress, from the last `ETA_WINDOW`: the
+/// stamina changes (spending minus the small ticks up between actions)
+/// within `STAMINA_MATCH` of an own progress sample, over the progress
+/// those samples made (the first one's step estimated). Rests (no progress) and other work (no samples
+/// nearby) don't count. Needs as much data as the time estimate.
+fn stamina_per_progress(progress: &[(f64, i64)], stamina: &[(f64, f64)], now: f64) -> Option<f64> {
+    let progress: Vec<_> = progress.iter().filter(|(t, _)| now - t <= ETA_WINDOW).collect();
+    let (&&(t0, p0), &&(t1, p1)) = (progress.first()?, progress.last()?);
+    if progress.len() < 3 || t1 - t0 < ETA_MIN_SPAN || p1 <= p0 {
+        return None;
+    }
+    let near = |t: f64| progress.iter().any(|(s, _)| (s - t).abs() <= STAMINA_MATCH);
+    let spent: f64 = stamina
+        .windows(2)
+        .filter(|w| now - w[1].0 <= ETA_WINDOW && near(w[1].0))
+        .map(|w| w[0].1 - w[1].1)
+        .sum();
+    // The first sample's own action is spent but not in p1 - p0: n
+    // samples made n steps, so scale the n - 1 measured ones.
+    let n = progress.len() as f64;
+    let made = (p1 - p0) as f64 * n / (n - 1.0);
+    (spent > 0.0).then(|| spent / made)
 }
 
 pub struct CraftTracker {
@@ -955,6 +1003,46 @@ mod tests {
         assert_eq!(crafts.crafts["1"].eta_left(25.0).map(f64::round), Some(175.0));
         // Not worked on for 5 minutes: unknown again.
         assert_eq!(crafts.crafts["1"].eta_left(25.0 + ETA_WINDOW + 1.0), None);
+    }
+
+    #[test]
+    fn craft_stamina_refills() {
+        let info = CraftInfo {
+            id: "1".into(),
+            name: "Plank".into(),
+            building: None,
+            progress: 0,
+            total: 1000,
+            completed: false,
+            kind: None,
+            tier: None,
+            skill: None,
+        };
+        let mut crafts = CraftTracker::default();
+        crafts.update(&[info]);
+        let mut stamina = StaminaTracker::default();
+        stamina.set_reported_max(Some(100.0), 0.0);
+        stamina.handle(100.0, 0.0);
+        // Every 2s: 10 progress for 2 stamina (0.2 per progress).
+        for i in 1..=11 {
+            let t = i as f64 * 2.0;
+            crafts.handle_progress("1", i * 10, t);
+            crafts.mark_worked("1");
+            stamina.handle(100.0 - i as f64 * 2.0, t);
+        }
+        // Long rest: regen far from any progress doesn't count.
+        stamina.handle(90.0, 40.0);
+        let craft = |c: &CraftTracker| c.crafts["1"].clone();
+        // 890 left × 0.2 = 178 needed, 90 in stock → 88 short → 1 refill.
+        assert_eq!(craft(&crafts).stamina_refills(&stamina, 60.0), Some(1));
+        // Almost done: the current stamina is enough.
+        crafts.handle_progress("1", 700, 62.0);
+        crafts.mark_worked("1");
+        stamina.handle(88.0, 62.0);
+        // Rate now ~750 progress for 24 stamina; 300 left → ~10 needed.
+        assert_eq!(craft(&crafts).stamina_refills(&stamina, 62.0), Some(0));
+        // Not worked on for 5 minutes: unknown.
+        assert_eq!(craft(&crafts).stamina_refills(&stamina, 62.0 + ETA_WINDOW + 1.0), None);
     }
 
     #[test]

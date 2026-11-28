@@ -21,6 +21,9 @@ pub enum Sound {
     ResourceDepleted,
     /// Another player started a trade: three quick rising notes.
     TradeRequest,
+    /// A fish escaped from the ocean fish school: a quick four-note run
+    /// up to a high ringing note.
+    EscapedFish,
 }
 
 impl Sound {
@@ -32,6 +35,7 @@ impl Sound {
             Sound::IdleFull => &[(587.3, 0.0, 0.18), (587.3, 0.25, 0.18), (880.0, 0.5, 0.35)],
             Sound::ResourceDepleted => &[(440.0, 0.0, 0.12), (440.0, 0.15, 0.12), (659.3, 0.3, 0.45)],
             Sound::TradeRequest => &[(784.0, 0.0, 0.15), (987.8, 0.1, 0.15), (1174.7, 0.2, 0.45)],
+            Sound::EscapedFish => &[(659.3, 0.0, 0.1), (784.0, 0.06, 0.1), (987.8, 0.12, 0.1), (1318.5, 0.18, 0.55)],
         }
     }
 
