@@ -14,7 +14,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::core::types::{CraftInfo, FoodBuffDesc, Gather, PassiveCraft, Plant, PlayerSummary, Position, RawBuff, TradeOffer};
+use crate::core::types::{
+    CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff, TradeOffer,
+};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,8 @@ pub enum NetEvent {
     RelayPlayer(Option<RelayPlayer>),
     /// Open trade offers to the character (all regions), on change.
     TradeOffers(Vec<TradeOffer>),
+    /// Filled market orders to collect, per region (ascending), on change.
+    MarketCollect(Vec<MarketCollect>),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -233,6 +237,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_stamina: Option<f64> = None;
     let mut last_satiation: Option<f64> = None;
     let mut last_trades: Option<Vec<TradeOffer>> = None;
+    let mut last_market: Option<Vec<MarketCollect>> = None;
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -333,6 +338,13 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_trades.as_ref() != Some(&trades) {
             emit(NetEvent::TradeOffers(trades.clone()));
             last_trades = Some(trades);
+        }
+        // Filled orders sit in the market's region.
+        let mut market: Vec<MarketCollect> = data.values().filter_map(|d| d.market.clone()).collect();
+        market.sort_by_key(|m| m.region);
+        if last_market.as_ref() != Some(&market) {
+            emit(NetEvent::MarketCollect(market.clone()));
+            last_market = Some(market);
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if !descs.is_empty() && descs != last_descs {

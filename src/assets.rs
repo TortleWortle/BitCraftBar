@@ -14,6 +14,7 @@ macro_rules! icons {
 const FILES: &[(&str, &[u8])] = icons![
     "icons/heart.svg",
     "icons/food.svg",
+    "icons/money_bag.svg",
     "icons/compact.svg",
     "icons/expand.svg",
     "icons/skills/2.svg",

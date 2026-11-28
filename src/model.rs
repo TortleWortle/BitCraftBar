@@ -63,6 +63,8 @@ pub struct Model {
     gather_alert_at: Option<f64>,
     /// Trade sessions already seen (alerted, or open at the first list).
     seen_trades: Option<std::collections::HashSet<String>>,
+    /// Filled market orders to collect, per region (money bag icon).
+    pub market: Vec<crate::core::types::MarketCollect>,
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
@@ -111,6 +113,7 @@ impl Model {
             gather_dead_handled: None,
             gather_alert_at: None,
             seen_trades: None,
+            market: Vec::new(),
             health: None,
             max_health: None,
             sounds: Vec::new(),
@@ -233,6 +236,7 @@ impl Model {
             NetEvent::Relay(state) => self.relay_state = state,
             NetEvent::RelayLoaded => self.relay_loaded = true,
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
+            NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();

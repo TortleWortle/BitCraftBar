@@ -17,7 +17,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
 use crate::core::trackers::PassiveCraftTracker;
-use crate::core::types::{CraftInfo, FoodBuffDesc, Gather, PassiveCraft, Plant, Position, RawBuff, TradeOffer, now};
+use crate::core::types::{
+    CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, RawBuff, TradeOffer, now,
+};
 
 const HOST: &str = "relay.bitcraftsync.app";
 /// Each region is its own relay instance on port `PORT_BASE + region`.
@@ -211,6 +213,8 @@ impl Feed {
         }
         // Trades other players start with the character.
         q.push(format!("SELECT * FROM trade_session_state WHERE acceptor_entity_id = {u}"));
+        // Filled market orders waiting at a market (region of the market).
+        q.push(format!("SELECT * FROM closed_listing_state WHERE owner_entity_id = {u}"));
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_REGEN_TYPE}"));
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_BUFFS_TYPE}"));
         q
@@ -445,6 +449,34 @@ impl Feed {
             .collect()
     }
 
+    /// Filled orders to collect: `closed_listing_state` = [entity_id,
+    /// owner_entity_id, claim_entity_id, item_stack, timestamp], item_stack
+    /// = {item_id, quantity, item_type (0 Item, 1 Cargo), durability}
+    /// (object in subscribe replies, array in updates). Coins = item 1.
+    /// None when there's nothing.
+    fn market(&self, region: i64) -> Option<MarketCollect> {
+        let mut m = MarketCollect { region, coins: 0, items: 0 };
+        let mut any = false;
+        for row in self.store.rows("closed_listing_state") {
+            let Some(stack) = row.get(3) else { continue };
+            let field = |name: &str, index: usize| match stack {
+                Value::Object(o) => o.get(name),
+                Value::Array(a) => a.get(index),
+                _ => None,
+            };
+            let item = field("item_id", 0).and_then(int);
+            let quantity = field("quantity", 1).and_then(int).unwrap_or(0);
+            let cargo = field("item_type", 2).and_then(tag) == Some(1);
+            any = true;
+            if item == Some(1) && !cargo {
+                m.coins += quantity;
+            } else {
+                m.items += quantity;
+            }
+        }
+        any.then_some(m)
+    }
+
     /// Building name via `building_state` → `building_desc`.
     fn building_name(&self, building_entity: &Value) -> Option<String> {
         self.store
@@ -600,6 +632,8 @@ pub struct RegionData {
     pub username: Option<String>,
     pub gather: Option<Gather>,
     pub trades: Vec<TradeOffer>,
+    /// Filled orders at this region's markets.
+    pub market: Option<MarketCollect>,
 }
 
 pub enum RegionUpdate {
@@ -749,6 +783,7 @@ async fn session(
                     username: feed.username(),
                     gather: feed.gather(),
                     trades: feed.trade_offers(),
+                    market: feed.market(region),
                 }));
                 first_data = false;
             },
@@ -853,6 +888,20 @@ mod tests {
         let wanted = feed.wanted_lookups();
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 9"));
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 8"));
+    }
+
+    #[test]
+    fn market_collect_sums_coins_and_items() {
+        let mut feed = Feed::new("7".into());
+        assert_eq!(feed.market(14), None);
+        feed.store.apply(&[update("closed_listing_state", &[], &[
+            // Subscribe reply (object stack) and update (array stack).
+            "{\"entity_id\":1,\"owner_entity_id\":7,\"claim_entity_id\":3,\"item_stack\":{\"item_id\":1,\"quantity\":942,\"item_type\":[0,{}],\"durability\":[1,{}]},\"timestamp\":{\"__timestamp_micros_since_unix_epoch__\":1}}",
+            "[2, 7, 3, [686903785, 2, [0, {}], [1, {}]], [1]]",
+            // Cargo with id 1 isn't coins.
+            "[3, 7, 3, [1, 5, [1, {}], [1, {}]], [1]]",
+        ])]);
+        assert_eq!(feed.market(14), Some(MarketCollect { region: 14, coins: 942, items: 7 }));
     }
 
     #[test]

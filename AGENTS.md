@@ -172,6 +172,16 @@ the popup; they moved to the main window.
   seconds only under a minute, `42s` (user preference; was `4m 12s`).
 - Light/dark colors follow the window appearance (`Theme`).
 
+**Market orders** (user request): a green **money bag** icon
+(`floating::market_icon`, `assets/icons/money_bag.svg`) when the
+character has filled buy / sell orders waiting to be collected at a
+market; hover: "Orders to collect" and one line per region, e.g.
+`Region 14: 942 coins · 2 items`. Shown in both floating window headers
+and the main window card header; not in the popup or tray (not asked
+for). Also while offline (orders fill without the player), not while
+loading. No notification or sound. Data: relay `closed_listing_state`
+(see Data sources).
+
 **Main window** (`src/main_window.rs`, user request: replaced the
 invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
@@ -182,7 +192,7 @@ content (status line with current craft / gather target, stamina /
 health / food bars, plants / passive / crafts badge rows) plus **total
 XP** and **every craft's progress** (name, Paused/Done, percent, bar,
 "building · progress / total"; `ui::craft_rows`, shared with the popup).
-Header: status dot, name, **Mute** (no sounds for this character;
+Header: status dot, name, the **money bag** (see Market orders), **Mute** (no sounds for this character;
 notifications still show; saved as `muted`), **Floating** (opens/closes
 its floating window) and ✕ (stops tracking it; closes its floating
 window, sends `Command::Untrack`). Each card is a stateful element with
@@ -215,7 +225,7 @@ the default. Never takes focus. Content:
 
 - header: overall status dot, character name, the **XP drops** (same as
   the compact layout below; user request; hidden offline / loading), the
-  **compact toggle** (switches to the compact layout) and ✕ (closes it);
+  **money bag** (see Market orders), the **compact toggle** (switches to the compact layout) and ✕ (closes it);
 - status line: the worst issue, or the Activity message when all is well,
   with the last skill; the current craft (active, else the last worked on)
   with percent and bar, or, while gathering and more recent than the
@@ -254,7 +264,9 @@ its top-left corner):
   orange in its last **15 seconds**, else green;
   `status::compact_food_status`; the user wrote "15sec", unlike the food
   bar's 5 min; hover: the food buff list). Gray
-  while unknown. Icons hidden while offline or loading.
+  while unknown. Icons hidden while offline or loading. The **money
+  bag** (see Market orders) sits between the XP drops and the heart and
+  stays visible offline.
 - stamina bar (left) and the current work (right) side by side, each with
   a small label line above a 16px `labeled_bar`: the craft (name,
   percent, blue bar) or the gather target (same rules as the normal
@@ -469,7 +481,8 @@ src/net/           Background Tokio runtime ("network" thread):
                    GitHub update check
   relay.rs         SpacetimeDB relay, one feed per region: XP, stamina,
                    satiation, crafts, passive crafts, plants, food,
-                   stats, health, position, online, username
+                   stats, health, position, online, username,
+                   trade offers, market orders to collect
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -583,7 +596,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
@@ -757,6 +770,18 @@ game token was rejected: account risk, and the relay has the same data.
   The initiator's name is a lookup (`player_username_state WHERE
   entity_id = …`), so `Feed::username` reads the character's own row by
   id. The hub sends `NetEvent::TradeOffers` on change.
+- **Market orders to collect** (`Feed::market`, fixed query, all
+  regions): `closed_listing_state WHERE owner_entity_id = <player>` =
+  [entity_id, owner_entity_id, claim_entity_id, item_stack, timestamp];
+  item_stack = {item_id, quantity, item_type (0 Item, 1 Cargo),
+  durability}, an **object** in subscribe replies (nested product), an
+  array in updates. A filled sell order's coins (item 1 = Hex Coin) and
+  a filled buy order's items land here, in the **market's region**,
+  until collected (seen: 1,896 rows in region 14, ~87% coins;
+  `sell_order_state` / `buy_order_state` are the open orders, their
+  `stored_coins` was 0 on every sell order). Per region: coins + other
+  items summed (`MarketCollect`); the hub sends
+  `NetEvent::MarketCollect` (regions ascending) on change.
 - **Plant growth** (`Feed::plants`): `placeable_growth_timer` =
   [scheduled_id, scheduled_at (sum: 0 Interval, **1 Time** = growth end),
   entity_id (the plant), growth_recipe_id] is public and gives the

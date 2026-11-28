@@ -146,6 +146,7 @@ impl MainWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(m.name()),
             )
+            .children(crate::floating::market_icon(m, theme))
             .child(toggle_button(("mute", i), if muted { "Muted" } else { "Mute" }, muted, theme).on_click(
                 move |_, _, cx: &mut App| st_mute.update(cx, |s, cx| s.toggle_muted(&id_mute, cx)),
             ))

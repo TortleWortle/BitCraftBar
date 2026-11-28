@@ -274,6 +274,7 @@ impl Render for FloatingWindow {
                 .child(div().flex_1())
                 // XP drops here too (user request), same as compact.
                 .when(!m.is_loading && !m.is_offline, |d| d.child(xp_drops(m, theme)))
+                .children(market_icon(m, theme))
                 .child(toggle)
                 .child(close);
             normal_body(m, header, theme)
@@ -706,7 +707,10 @@ fn compact_body(m: &Model, overall: HealthStatus, name: String, buttons: Option<
             ),
         )
         .children(buttons)
-        .when(live, |d| d.child(xp_drops(m, theme)).child(health_icon(m, theme)).child(food_icon(m, theme)));
+        .when(live, |d| d.child(xp_drops(m, theme)))
+        // Orders fill while offline too, so it's not hidden then.
+        .children(market_icon(m, theme))
+        .when(live, |d| d.child(health_icon(m, theme)).child(food_icon(m, theme)));
 
     let mut body: Vec<AnyElement> = vec![header.into_any_element()];
     if m.is_loading {
@@ -816,6 +820,32 @@ fn food_icon(m: &Model, theme: Theme) -> impl IntoElement {
         }
     };
     state_icon("food-icon", "icons/food.svg", color, tip, theme)
+}
+
+/// Money bag (user request): filled buy / sell orders waiting at a market,
+/// green like "ready to collect" badges; hover lists the regions. None
+/// when there's nothing to collect (or while loading).
+pub(crate) fn market_icon(m: &Model, theme: Theme) -> Option<impl IntoElement> {
+    if m.is_loading || m.market.is_empty() {
+        return None;
+    }
+    let count = |n: i64, what: &str| format!("{} {what}{}", crate::ui::group_thousands(n), if n == 1 { "" } else { "s" });
+    let lines: Vec<String> = m
+        .market
+        .iter()
+        .map(|c| {
+            let mut parts = Vec::new();
+            if c.coins > 0 {
+                parts.push(count(c.coins, "coin"));
+            }
+            if c.items > 0 {
+                parts.push(count(c.items, "item"));
+            }
+            format!("Region {}: {}", c.region, parts.join(" · "))
+        })
+        .collect();
+    let tip = format!("Orders to collect\n{}", lines.join("\n"));
+    Some(state_icon("market-icon", "icons/money_bag.svg", status_color(HealthStatus::Healthy), tip, theme))
 }
 
 /// Stamina and the current work side by side; the status message when

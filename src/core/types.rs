@@ -277,6 +277,18 @@ pub struct TradeOffer {
     pub from: Option<String>,
 }
 
+/// Filled market orders waiting to be collected in one region (relay
+/// `closed_listing_state`: coins from sell orders, items from buy orders,
+/// held at the market until the owner collects them).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketCollect {
+    pub region: i64,
+    /// Hex Coins (item 1).
+    pub coins: i64,
+    /// Every other item, summed quantities.
+    pub items: i64,
+}
+
 /// How long after the last hit a gather target still shows (hits come
 /// every ~1–2s; a bar that blinks between them was "flickery" before).
 pub const GATHER_WINDOW: f64 = 30.0;

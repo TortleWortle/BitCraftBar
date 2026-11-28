@@ -10,3 +10,5 @@ Monochrome SVGs, drawn by GPUI as masks in the current text color
   Game art © Clockwork Labs. No glyph for skill 1 ("Any").
 - `heart.svg`, `food.svg`, `compact.svg`, `expand.svg`: Material Icons
   shapes (favorite, restaurant, close_fullscreen, open_in_full; Apache 2.0).
+- `money_bag.svg`: Material Symbols Rounded `money_bag` (filled; Apache
+  2.0).
