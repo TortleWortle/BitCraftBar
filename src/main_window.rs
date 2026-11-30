@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::core::status::HealthStatus;
 use crate::sound::Sound;
+use crate::core::dungeons;
 use crate::core::types::Rarity;
 use crate::settings::{FishAlerts, SoundSettings};
 use crate::model::Model;
@@ -315,6 +316,12 @@ impl MainWindow {
                 prefs.trade_request,
                 |p, v| p.trade_request = v,
             ))
+            .child(toggle(
+                "snd-dungeon",
+                "Nearby dungeon respawned",
+                prefs.dungeon_respawned,
+                |p, v| p.dungeon_respawned = v,
+            ))
             .child(
                 div()
                     .flex()
@@ -377,6 +384,50 @@ impl MainWindow {
                     .child("Ocean fishing: alert when a fish escapes (fleeing fish, scattering swimmers, wandering waterlife, fishy fugitives, the one that got away), by the rarity it awards."),
             )
             .child(div().flex().flex_wrap().gap_x_4().gap_y_1p5().children(toggles))
+    }
+
+    /// Nearby dungeons (user request): how far "nearby" is, for the
+    /// dungeon list and the respawn alerts (Off disables both), and how
+    /// early the respawn alert comes.
+    fn dungeon_settings(&self, range: u32, lead: u32, theme: Theme) -> impl IntoElement {
+        let ranges = dungeons::RANGES.into_iter().enumerate().map(|(i, value)| {
+            let state = self.state.clone();
+            let label = if value == 0 { "Off".to_string() } else { group_thousands(value as i64) };
+            choice(("range", i), label, value == range, theme)
+                .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_range(value, cx)))
+        });
+        let leads = dungeons::LEADS.into_iter().enumerate().map(|(i, value)| {
+            let state = self.state.clone();
+            let label = if value == 0 { "When it opens".to_string() } else { format!("{value}s before") };
+            choice(("lead", i), label, value == lead, theme)
+                .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_alert_lead(value, cx)))
+        });
+        let row = |label: &'static str, choices: Vec<gpui::Stateful<gpui::Div>>, unit: Option<&'static str>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(50.0)).flex_none().text_color(theme.secondary).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .children(choices)
+                        .children(unit.map(|u| div().text_color(theme.secondary).child(u))),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(section_title("Nearby dungeons"))
+            .child(div().text_color(theme.secondary).child(
+                "Dungeons within this many tiles of the character (or of the entrance, while inside) are listed, and alert when they respawn.",
+            ))
+            .child(row("Range", ranges.collect(), Some("tiles")))
+            .child(row("Alert", leads.collect(), None))
     }
 
     /// "Characters" title with an *Add character* button; while adding,
@@ -531,6 +582,8 @@ impl Render for MainWindow {
         body.push(self.sounds(&state.settings.sounds, theme).into_any_element());
         body.push(divider(theme).into_any_element());
         body.push(self.fish_alerts(&state.settings.escaped_fish, theme).into_any_element());
+        body.push(divider(theme).into_any_element());
+        body.push(self.dungeon_settings(state.settings.dungeon_range, state.settings.dungeon_alert_lead, theme).into_any_element());
         if let Some(release) = &state.update {
             body.push(divider(theme).into_any_element());
             body.push(update_row(release, theme).into_any_element());
@@ -573,6 +626,21 @@ fn checkbox(on: bool, theme: Theme) -> impl IntoElement {
         .text_size(px(10.0))
         .text_color(rgb(0xffffff))
         .child(if on { "✓" } else { "" })
+}
+
+/// One option of a pick-one row (dungeon range, alert lead time).
+fn choice(id: (&'static str, usize), label: String, on: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .border_1()
+        .border_color(if on { theme.text } else { theme.border })
+        .when(on, |d| d.bg(theme.hover).font_weight(FontWeight::MEDIUM))
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .child(label)
 }
 
 /// A small header button that shows an on/off state (mute, floating).

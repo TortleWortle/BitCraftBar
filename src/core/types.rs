@@ -68,11 +68,71 @@ pub struct Plant {
     pub growth_duration: Option<f64>,
 }
 
-/// Character location (relay `mobile_entity_state`).
+/// Character location (relay `mobile_entity_state`): thousandths of a
+/// small hex tile, and the dimension ([`OVERWORLD`], else an interior such
+/// as a dungeon or a building).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
     pub x: i64,
     pub z: i64,
+    pub dimension: i64,
+}
+
+/// The overworld's dimension id (dungeon entrances and the player outside).
+pub const OVERWORLD: i64 = 1;
+
+impl Position {
+    /// Small hex tiles (the unit dungeon locations use), overworld only.
+    pub fn overworld_tiles(&self) -> Option<(f64, f64)> {
+        (self.dimension == OVERWORLD).then(|| (self.x as f64 / 1000.0, self.z as f64 / 1000.0))
+    }
+}
+
+/// A dungeon entrance (relay `dungeon_state` + `dimension_network_state`;
+/// user request: alert when nearby ones respawn).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dungeon {
+    /// The entrance building's entity id.
+    pub id: String,
+    /// `building_desc.name`, e.g. "Abandoned Immortal Outpost".
+    pub name: String,
+    /// Entrance location, small hex tiles (overworld).
+    pub x: f64,
+    pub z: f64,
+    /// Closed until it respawns.
+    pub collapsed: bool,
+    /// Cleared (boss beaten), collapses at this time; then `collapsed`.
+    pub collapses_at: Option<f64>,
+    /// When a collapsed dungeon opens again.
+    pub respawn_at: Option<f64>,
+    /// Catalog time from collapse to respawn (`interior_network_desc`).
+    pub respawn_time: Option<f64>,
+    /// Players inside (`interior_player_count_state`).
+    pub players: Option<i64>,
+}
+
+impl Dungeon {
+    pub fn is_open(&self) -> bool {
+        !self.collapsed && self.collapses_at.is_none()
+    }
+
+    /// When it's open again: the respawn time once collapsed; while it's
+    /// collapsing, its collapse time + the catalog respawn time.
+    pub fn opens_at(&self) -> Option<f64> {
+        if self.collapsed { self.respawn_at } else { Some(self.collapses_at? + self.respawn_time?) }
+    }
+
+    /// Fraction of the way from collapse to respawn (bars, chips).
+    pub fn respawn_progress(&self, now: f64) -> Option<f64> {
+        let (end, total) = (self.respawn_at.filter(|_| self.collapsed)?, self.respawn_time.filter(|t| *t > 0.0)?);
+        Some((1.0 - (end - now) / total).clamp(0.0, 1.0))
+    }
+
+    /// Straight-line distance in small hex tiles (an approximation on hex
+    /// coordinates; fine for a range filter).
+    pub fn distance(&self, from: (f64, f64)) -> f64 {
+        (self.x - from.0).hypot(self.z - from.1)
+    }
 }
 
 /// One active food buff (relay `active_buff_state` + `buff_desc`).
@@ -233,6 +293,19 @@ pub fn duration_string(seconds: f64) -> String {
     } else {
         format!("{s}s")
     }
+}
+
+/// "1,234,567".
+pub fn group_thousands(n: i64) -> String {
+    let digits = n.abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }
 
 /// Compact timers (user request, compact floating window): "15s", "5m",

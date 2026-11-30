@@ -651,6 +651,16 @@ pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
         .reduce(f64::min)
         .map(|end| format!("next done in {}", duration_string(end - now)));
 
+    // Nearby dungeons (user request): only when there are any in range;
+    // "opens in" = the soonest closed one.
+    let nearby = m.nearby_dungeons();
+    let dungeon_note = nearby
+        .iter()
+        .filter_map(|(d, _)| d.opens_at())
+        .filter(|end| *end > now)
+        .reduce(f64::min)
+        .map(|end| format!("next opens in {}", duration_string(end - now)));
+
     let divider = move || div().h(px(1.0)).w_full().bg(theme.border);
     let passive = if m.passive.has_loaded { badges::passive(&m.passive.crafts, now) } else { vec![] };
     div()
@@ -667,6 +677,7 @@ pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
         ))
         .child(divider())
         .child(row("Crafts", badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window), None))
+        .when(!nearby.is_empty(), |d| d.child(divider()).child(row("Dungeons", badges::dungeons(&nearby, now), dungeon_note)))
 }
 
 // MARK: - Compact layout
@@ -735,7 +746,92 @@ fn compact_body(m: &Model, overall: HealthStatus, name: String, buttons: Option<
     }
     body.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
     body.push(compact_lists(m, theme).into_any_element());
+    if let Some(dungeons) = compact_dungeons(m, theme) {
+        body.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
+        body.push(dungeons);
+    }
     body
+}
+
+/// Closed dungeons shown in the compact layout, soonest first.
+const COMPACT_DUNGEONS_SHOWN: usize = 3;
+
+/// Nearby dungeons under the chip columns (user request): only while any
+/// are in range. One bar per closed dungeon, soonest respawn first (fill =
+/// respawn progress, time left inside); "2 open" in the heading.
+fn compact_dungeons(m: &Model, theme: Theme) -> Option<AnyElement> {
+    let now = m.now;
+    let nearby = m.nearby_dungeons();
+    if nearby.is_empty() {
+        return None;
+    }
+    let open = nearby.iter().filter(|(d, _)| d.is_open()).count();
+    let mut closed: Vec<_> = nearby.into_iter().filter(|(d, _)| !d.is_open()).collect();
+    closed.sort_by(|a, b| a.0.opens_at().unwrap_or(f64::MAX).total_cmp(&b.0.opens_at().unwrap_or(f64::MAX)));
+    let more = closed.len().saturating_sub(COMPACT_DUNGEONS_SHOWN);
+    let orange = crate::ui::badge_color(badges::BadgeState::Processing);
+    let rows = closed.into_iter().take(COMPACT_DUNGEONS_SHOWN).enumerate().map(move |(i, (d, distance))| {
+        let left = match d.opens_at() {
+            Some(end) if end > now => short_duration_string(end - now),
+            Some(_) => "any moment".into(),
+            None => "closed".into(),
+        };
+        // Cleared but not collapsed yet: the respawn hasn't started.
+        let text = if d.collapsed { left } else { format!("cleared · {left}") };
+        let mut tip = vec![d.name.clone(), crate::core::dungeons::distance_string(distance)];
+        if let Some(n) = d.players.filter(|n| *n > 0) {
+            tip.push(format!("{n} inside"));
+        }
+        div()
+            .id(("dungeon", i))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(110.0))
+                    .flex_none()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_xs()
+                    .child(d.name.clone()),
+            )
+            .child(labeled_bar(d.respawn_progress(now).unwrap_or(0.0), orange, text, theme.text, theme))
+            .tooltip(tooltip(tip.join(" · "), theme))
+    });
+    let mut notes = Vec::new();
+    if open > 0 {
+        notes.push(format!("{open} open"));
+    }
+    if more > 0 {
+        notes.push(format!("+{more} closed"));
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.secondary)
+                    .child("Dungeons")
+                    .when(!notes.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if open > 0 { status_color(HealthStatus::Healthy) } else { theme.text })
+                                .child(notes.join(" · ")),
+                        )
+                    }),
+            )
+            .children(rows)
+            .into_any_element(),
+    )
 }
 
 fn message_row(r: Report, theme: Theme) -> impl IntoElement {

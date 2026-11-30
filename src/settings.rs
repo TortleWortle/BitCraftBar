@@ -16,6 +16,22 @@ pub struct Settings {
     pub sounds: SoundSettings,
     #[serde(default)]
     pub escaped_fish: FishAlerts,
+    /// Nearby dungeons (list + respawn alerts) within this many small hex
+    /// tiles; 0 = off.
+    #[serde(default = "default_dungeon_range")]
+    pub dungeon_range: u32,
+    /// Seconds before a nearby dungeon respawns to alert; 0 = when it
+    /// opens.
+    #[serde(default = "default_dungeon_lead")]
+    pub dungeon_alert_lead: u32,
+}
+
+fn default_dungeon_range() -> u32 {
+    crate::core::dungeons::DEFAULT_RANGE
+}
+
+fn default_dungeon_lead() -> u32 {
+    crate::core::dungeons::DEFAULT_LEAD
 }
 
 /// One tracked character.
@@ -61,13 +77,22 @@ pub struct SoundSettings {
     pub idle_full: bool,
     pub resource_depleted: bool,
     pub trade_request: bool,
+    pub dungeon_respawned: bool,
     /// 0–1.
     pub volume: f32,
 }
 
 impl Default for SoundSettings {
     fn default() -> Self {
-        Self { craft_finished: false, out_of_food: false, idle_full: false, resource_depleted: false, trade_request: false, volume: 0.5 }
+        Self {
+            craft_finished: false,
+            out_of_food: false,
+            idle_full: false,
+            resource_depleted: false,
+            trade_request: false,
+            dungeon_respawned: false,
+            volume: 0.5,
+        }
     }
 }
 
@@ -123,6 +148,8 @@ impl Default for Settings {
             characters: vec![CharacterSettings { user_id: DEFAULT_USER_ID.into(), ..Default::default() }],
             sounds: SoundSettings::default(),
             escaped_fish: FishAlerts::default(),
+            dungeon_range: default_dungeon_range(),
+            dungeon_alert_lead: default_dungeon_lead(),
         }
     }
 }
@@ -190,6 +217,9 @@ mod tests {
         assert_eq!(s.sounds.volume, 0.3);
         // Older files have no escaped fish settings: all on.
         assert!(Rarity::FISH_REWARDS.iter().all(|r| s.escaped_fish.enabled(Some(*r))));
+        // Nor a dungeon range: the default.
+        assert_eq!(s.dungeon_range, crate::core::dungeons::DEFAULT_RANGE);
+        assert_eq!(s.dungeon_alert_lead, crate::core::dungeons::DEFAULT_LEAD);
     }
 
     #[test]

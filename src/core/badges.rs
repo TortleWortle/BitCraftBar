@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::core::trackers::{Craft, PlantTracker, Stage};
-use crate::core::types::{PassiveCraft, Plant};
+use crate::core::types::{Dungeon, PassiveCraft, Plant};
 
 /// Order = display order (most urgent first).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -308,6 +308,19 @@ pub fn crafts(crafts: &[Craft], now: f64, active_window: f64) -> Vec<Badge> {
     }))
 }
 
+/// Nearby dungeons (user request): green = open, orange = cleared or
+/// collapsed, with the time until it's open again (pulses in its last 30s).
+pub fn dungeons(list: &[(Dungeon, f64)], now: f64) -> Vec<Badge> {
+    group(list.iter().map(|(d, _)| {
+        let (state, detail) = if d.is_open() {
+            (BadgeState::Finished, Detail::Note("Open"))
+        } else {
+            (BadgeState::Processing, Detail::EndsAt(d.opens_at(), false))
+        };
+        ((d.name.clone(), None), state, detail, d.respawn_progress(now))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +418,36 @@ mod tests {
         // Already past (any moment) doesn't count.
         assert_eq!(next_end(&list, 100.0), Some((300.0, false)));
         assert_eq!(next_end(&plants(&[plant("Planted Basic Starbulb", 1)], 0.0), 0.0), None);
+    }
+
+    #[test]
+    fn dungeon_badges() {
+        let dungeon = |collapsed, collapses_at, respawn_at| {
+            let d = Dungeon {
+                id: "1".into(),
+                name: "Starseeker Armory".into(),
+                x: 0.0,
+                z: 0.0,
+                collapsed,
+                collapses_at,
+                respawn_at,
+                respawn_time: Some(300.0),
+                players: None,
+            };
+            (d, 10.0)
+        };
+        let list = [dungeon(false, None, None), dungeon(true, None, Some(1060.0)), dungeon(false, Some(1020.0), None)];
+        let b = dungeons(&list, 1000.0);
+        // Closed first (orange), then open (green).
+        assert_eq!(b.iter().map(|b| (b.text(), b.state)).collect::<Vec<_>>(), [
+            ("Starseeker Armory ×2".to_string(), BadgeState::Processing),
+            ("Starseeker Armory".to_string(), BadgeState::Finished),
+        ]);
+        // Collapsed: 60s left; cleared: collapses in 20s + 300s respawn.
+        assert_eq!(b[0].tooltip(1000.0), "next 1m · all 6m");
+        assert_eq!(b[0].progress, vec![0.8]);
+        assert!(b[0].ends_soon(1030.0, 30.0));
+        assert_eq!(b[1].tooltip(1000.0), "Open");
     }
 
     #[test]

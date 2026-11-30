@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::core::types::{
-    CraftInfo, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
+    CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
     TradeOffer,
 };
 use serde_json::Value;
@@ -59,6 +59,8 @@ pub enum NetEvent {
     /// Fish that escaped from an ocean fish school (all regions, by id),
     /// on change.
     EscapedFish(Vec<EscapedFish>),
+    /// Dungeon entrances (all regions, by id), on change.
+    Dungeons(Vec<Dungeon>),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -243,6 +245,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_trades: Option<Vec<TradeOffer>> = None;
     let mut last_market: Option<Vec<MarketCollect>> = None;
     let mut last_fish: Option<Vec<EscapedFish>> = None;
+    let mut last_dungeons: Option<Vec<Dungeon>> = None;
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -358,6 +361,15 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_fish.as_ref() != Some(&fish) {
             emit(NetEvent::EscapedFish(fish.clone()));
             last_fish = Some(fish);
+        }
+        // Dungeons stay in their region; a player near a region's edge
+        // can be close to the next region's.
+        let mut dungeons: Vec<Dungeon> = data.values().flat_map(|d| d.dungeons.clone()).collect();
+        dungeons.sort_by(|a, b| a.id.cmp(&b.id));
+        dungeons.dedup_by(|a, b| a.id == b.id);
+        if last_dungeons.as_ref() != Some(&dungeons) {
+            emit(NetEvent::Dungeons(dungeons.clone()));
+            last_dungeons = Some(dungeons);
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if !descs.is_empty() && descs != last_descs {

@@ -16,7 +16,8 @@ use crate::core::badges::{self, Badge, BadgeState};
 use crate::core::skill::Skill;
 use crate::core::status::{HealthStatus, food_rgb, stamina_rgb};
 use crate::core::trackers::{Craft, TierSummary};
-use crate::core::types::{Gather, PlayerSummary};
+use crate::core::dungeons;
+use crate::core::types::{Dungeon, Gather, PlayerSummary};
 use crate::model::{Model, NotificationKind};
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
@@ -57,6 +58,9 @@ impl Placement {
         }
     }
 }
+/// A dungeon's respawn alert shows once in this window, however many
+/// characters are near it.
+const DUNGEON_ALERT_DEDUP: f64 = 60.0;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) const MAX_RESULTS_SHOWN: usize = 10;
 
@@ -91,6 +95,9 @@ pub struct AppState {
     search_task: Option<Task<()>>,
     /// Newer GitHub release, shown in the popup.
     pub update: Option<crate::net::api::Release>,
+    /// Dungeon respawn alerts already shown (dungeon id → when), so
+    /// several characters near the same dungeon show it once.
+    dungeon_alerts: HashMap<String, f64>,
     last_debug_line: Option<String>,
 }
 
@@ -124,6 +131,7 @@ impl AppState {
             search_error: None,
             search_task: None,
             update: None,
+            dungeon_alerts: HashMap::new(),
             last_debug_line: None,
         };
         state.flush();
@@ -191,7 +199,11 @@ impl AppState {
         let prefs = self.settings.sounds.clone();
         let fish_alerts = self.settings.escaped_fish.clone();
         let mut names_changed = false;
+        let now = crate::core::types::now();
+        self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
         for m in &mut self.characters {
+            m.dungeon_range = self.settings.dungeon_range as f64;
+            m.dungeon_lead = self.settings.dungeon_alert_lead as f64;
             for command in m.take_commands() {
                 let _ = self.net.send(command);
             }
@@ -209,6 +221,15 @@ impl AppState {
                             crate::sound::play(Sound::EscapedFish, prefs.volume);
                         }
                     }
+                    // Once for every character near it.
+                    NotificationKind::DungeonRespawned(ref id) => {
+                        if self.dungeon_alerts.insert(id.clone(), now).is_some() {
+                            continue;
+                        }
+                        if prefs.dungeon_respawned && !muted {
+                            crate::sound::play(Sound::DungeonRespawned, prefs.volume);
+                        }
+                    }
                 }
                 notifier::notify(n.title, n.body);
             }
@@ -219,8 +240,8 @@ impl AppState {
                     Sound::IdleFull => prefs.idle_full,
                     Sound::ResourceDepleted => prefs.resource_depleted,
                     Sound::TradeRequest => prefs.trade_request,
-                    // Played with its notification (above).
-                    Sound::EscapedFish => true,
+                    // Played with their notifications (above).
+                    Sound::EscapedFish | Sound::DungeonRespawned => true,
                 };
                 if enabled && !muted {
                     crate::sound::play(sound, prefs.volume);
@@ -330,6 +351,23 @@ impl AppState {
         cx.notify();
     }
 
+    /// Nearby dungeons range (main window), small hex tiles; 0 = off.
+    pub fn set_dungeon_range(&mut self, range: u32, cx: &mut Context<Self>) {
+        self.settings.dungeon_range = range;
+        self.settings.save();
+        self.flush();
+        cx.notify();
+    }
+
+    /// Seconds before a dungeon respawns to alert (main window); 0 = when
+    /// it opens.
+    pub fn set_dungeon_alert_lead(&mut self, lead: u32, cx: &mut Context<Self>) {
+        self.settings.dungeon_alert_lead = lead;
+        self.settings.save();
+        self.flush();
+        cx.notify();
+    }
+
     pub fn toggle_muted(&mut self, user_id: &str, cx: &mut Context<Self>) {
         if let Some(c) = self.settings.character_mut(user_id) {
             c.muted = !c.muted;
@@ -370,10 +408,11 @@ fn debug_line(m: &Model) -> String {
         format!("{} skill {:?} {:?} {:?}/{:?}", g.name, g.skill, g.bar(m.now).map(|b| b.1), g.health, g.max_health)
     });
     format!(
-        "{line} | gather {gather} | badges plants [{}] passive [{}] crafts [{}]",
+        "{line} | gather {gather} | badges plants [{}] passive [{}] crafts [{}] dungeons [{}]",
         texts(badges::plants(&m.plants.plants, m.now)),
         texts(badges::passive(&m.passive.crafts, m.now)),
         texts(badges::crafts(&m.crafts.sorted(), m.now, m.crafts.active_window)),
+        texts(badges::dungeons(&m.nearby_dungeons(), m.now)),
     )
 }
 
@@ -461,6 +500,7 @@ pub(crate) fn status_color(status: HealthStatus) -> Rgba {
 }
 
 pub use crate::core::types::duration_string;
+pub(crate) use crate::core::types::group_thousands;
 
 pub(crate) fn dot(color: impl Into<Hsla>, size: f32) -> impl IntoElement {
     div()
@@ -726,6 +766,11 @@ impl Render for Panel {
                 if !crafts.is_empty() {
                     body.push(divider(theme).into_any_element());
                     body.push(self.crafts(&crafts, m, theme).into_any_element());
+                }
+                let nearby = m.nearby_dungeons();
+                if !nearby.is_empty() {
+                    body.push(divider(theme).into_any_element());
+                    body.push(self.dungeons(&nearby, m.now, theme).into_any_element());
                 }
             }
         }
@@ -1205,6 +1250,51 @@ impl Panel {
             )
     }
 
+    /// Dungeons within range (user request), nearest first: name, open /
+    /// time until it reopens, a bar while collapsed, and distance, players
+    /// inside or "Cleared" below.
+    fn dungeons(&self, list: &[(Dungeon, f64)], now: f64, theme: Theme) -> impl IntoElement {
+        div().flex().flex_col().gap_2().child(section_title("Nearby dungeons")).children(list.iter().map(|(d, distance)| {
+            let status = if d.is_open() {
+                "Open".to_string()
+            } else {
+                match d.opens_at() {
+                    Some(end) if end > now => format!("opens in {}", duration_string(end - now)),
+                    Some(_) => "any moment".into(),
+                    None => "Closed".into(),
+                }
+            };
+            let mut details = vec![dungeons::distance_string(*distance)];
+            if let Some(at) = d.collapses_at.filter(|_| !d.collapsed) {
+                details.push(if at > now { format!("cleared, collapses in {}", duration_string(at - now)) } else { "cleared".into() });
+            }
+            if let Some(n) = d.players.filter(|n| *n > 0) {
+                details.push(format!("{n} inside"));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(d.name.clone()),
+                        )
+                        .child(div().flex_none().text_color(badge_color(if d.is_open() { BadgeState::Finished } else { BadgeState::Processing })).child(status)),
+                )
+                .children(d.respawn_progress(now).map(|f| div().flex().child(bar(f, badge_color(BadgeState::Processing), theme))))
+                .child(div().text_xs().text_color(theme.secondary).child(details.join(" · ")))
+        }))
+    }
+
     fn crafts(&self, crafts: &[Craft], m: &Model, theme: Theme) -> impl IntoElement {
         let now = m.now;
         let window = m.crafts.active_window;
@@ -1264,17 +1354,6 @@ pub(crate) fn craft_rows(crafts: &[Craft], now: f64, window: f64, theme: Theme) 
     }))
 }
 
-pub(crate) fn group_thousands(n: i64) -> String {
-    let digits = n.abs().to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if n < 0 { format!("-{out}") } else { out }
-}
 
 #[cfg(test)]
 mod tests {

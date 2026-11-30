@@ -5,12 +5,15 @@
 
 use std::collections::HashMap;
 
+use crate::core::dungeons::{self, DungeonTracker};
 use crate::core::status::{HealthStatus, StatusMonitor};
 use crate::core::trackers::{
     ActivityCheck, Craft, CraftTracker, ExperienceTracker, PassiveCraftTracker, PlantTracker, SatiationTracker,
     StaminaTracker,
 };
-use crate::core::types::{EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now};
+use crate::core::types::{
+    Dungeon, EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now,
+};
 use crate::sound::Sound;
 use crate::net::{Command, NetEvent, RelayPlayer, RelayState};
 
@@ -40,7 +43,7 @@ pub struct Notification {
 }
 
 /// Which setting decides whether a notification shows.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum NotificationKind {
     /// Always shown (sounds, if any, are separate `Sound` events).
     #[default]
@@ -49,6 +52,9 @@ pub enum NotificationKind {
     /// its sound, only when alerts for the rarity it awards are on
     /// (`Settings::escaped_fish`); None = reward not known.
     EscapedFish(Option<Rarity>),
+    /// A nearby dungeon respawned (dungeon id): its sound plays with it,
+    /// and several characters near the same dungeon show it once.
+    DungeonRespawned(String),
 }
 
 pub struct Model {
@@ -80,6 +86,18 @@ pub struct Model {
     pub escaped_fish: Vec<EscapedFish>,
     /// Escaped fish already seen (alerted, or out at the first list).
     seen_fish: Option<std::collections::HashSet<String>>,
+    /// Dungeon entrances (every mirrored region).
+    pub dungeons: DungeonTracker,
+    /// "Nearby" for dungeons, small hex tiles; 0 = off. Set by `AppState`
+    /// from the settings.
+    pub dungeon_range: f64,
+    /// Alert this many seconds before a dungeon respawns (0 = when it
+    /// opens). Set by `AppState` from the settings.
+    pub dungeon_lead: f64,
+    /// Last position in the overworld (small hex tiles): inside a dungeon
+    /// or building the position is the interior's, so the entrance's
+    /// surroundings stay "nearby".
+    overworld: Option<(f64, f64)>,
     /// Filled market orders to collect, per region (money bag icon).
     pub market: Vec<crate::core::types::MarketCollect>,
     /// Relay only (`health_state`, max = stats value 0).
@@ -132,6 +150,10 @@ impl Model {
             seen_trades: None,
             escaped_fish: Vec::new(),
             seen_fish: None,
+            dungeons: DungeonTracker::default(),
+            dungeon_range: dungeons::DEFAULT_RANGE as f64,
+            dungeon_lead: dungeons::DEFAULT_LEAD as f64,
+            overworld: None,
             market: Vec::new(),
             health: None,
             max_health: None,
@@ -261,6 +283,7 @@ impl Model {
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
             NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
+            NetEvent::Dungeons(list) => self.handle_dungeons(list),
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();
@@ -281,6 +304,7 @@ impl Model {
         self.stamina.tick(self.now);
         self.passive.tick(self.now);
         self.plants.tick(self.now);
+        self.check_dungeons_due();
         self.collect_notifications();
         self.update_loading();
         self.evaluate();
@@ -358,6 +382,9 @@ impl Model {
     fn update_position(&mut self, position: Position, now: f64) {
         if self.position.is_some_and(|p| p != position) {
             self.moved_at = Some(now);
+        }
+        if let Some(tiles) = position.overworld_tiles() {
+            self.overworld = Some(tiles);
         }
         self.position = Some(position);
     }
@@ -450,6 +477,51 @@ impl Model {
             let left = f.ends_at.map(|end| format!(" · {} to catch it", duration_string(end - self.now))).unwrap_or_default();
             self.notify_kind("Escaped fish", format!("{}{reward}{left}", f.name), NotificationKind::EscapedFish(f.reward));
         }
+    }
+
+    /// Dungeons within the range setting, nearest first, with their
+    /// distance in tiles. Empty when off or the position is unknown.
+    pub fn nearby_dungeons(&self) -> Vec<(Dungeon, f64)> {
+        match self.overworld {
+            Some(from) if self.dungeon_range > 0.0 => self.dungeons.nearby(from, self.dungeon_range),
+            _ => vec![],
+        }
+    }
+
+    /// A nearby dungeon respawned (user request): notification (+ sound,
+    /// `AppState::flush`). Only while online: an offline character's
+    /// position is where it logged out, and nobody is playing it. Range =
+    /// distance when it respawns. With a lead time, dungeons alerted early
+    /// (`check_dungeons_due`) don't alert again here.
+    fn handle_dungeons(&mut self, list: Vec<Dungeon>) {
+        let respawned = self.dungeons.update(list);
+        let Some(from) = self.dungeon_alert_origin() else { return };
+        for d in respawned {
+            let distance = d.distance(from);
+            if distance <= self.dungeon_range {
+                let body = format!("{} is open again · {} away", d.name, dungeons::distance_string(distance));
+                self.notify_kind("Dungeon respawned", body, NotificationKind::DungeonRespawned(d.id));
+            }
+        }
+        self.check_dungeons_due();
+    }
+
+    /// Lead time (user request: alert 5–15s before it opens): nearby
+    /// collapsed dungeons whose respawn is that close, once per collapse.
+    fn check_dungeons_due(&mut self) {
+        let Some(from) = self.dungeon_alert_origin() else { return };
+        let range = self.dungeon_range;
+        for d in self.dungeons.due(self.now, self.dungeon_lead, |d| d.distance(from) <= range) {
+            let left = d.respawn_at.map_or(String::new(), |at| duration_string(at - self.now));
+            let body = format!("{} opens in {left} · {} away", d.name, dungeons::distance_string(d.distance(from)));
+            self.notify_kind("Dungeon respawning", body, NotificationKind::DungeonRespawned(d.id));
+        }
+    }
+
+    /// Where dungeon alerts measure from; None when they're off (range 0,
+    /// loading, offline, position unknown).
+    fn dungeon_alert_origin(&self) -> Option<(f64, f64)> {
+        (!self.is_loading && !self.is_offline && self.dungeon_range > 0.0).then_some(self.overworld).flatten()
     }
 
     /// The resource being gathered died (health 0 or fishing timer 0),

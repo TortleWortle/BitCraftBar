@@ -18,8 +18,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use super::RelayState;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
-    CraftInfo, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity, RawBuff,
-    TradeOffer, now,
+    CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
+    RawBuff, TradeOffer, now,
 };
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -218,6 +218,13 @@ impl Feed {
         q.push(format!("SELECT * FROM trade_session_state WHERE acceptor_entity_id = {u}"));
         // Filled market orders waiting at a market (region of the market).
         q.push(format!("SELECT * FROM closed_listing_state WHERE owner_entity_id = {u}"));
+        // Dungeon entrances (every one in the region, ~6 per region):
+        // location, collapsed / respawn time, building (→ name lookup).
+        q.push("SELECT * FROM dungeon_state".to_string());
+        for table in ["dimension_network_state", "building_state"] {
+            q.push(format!("SELECT {table}.* FROM {table} JOIN dungeon_state ON {table}.entity_id = dungeon_state.entity_id"));
+        }
+        q.push("SELECT interior_player_count_state.* FROM interior_player_count_state JOIN dungeon_state ON interior_player_count_state.dimension_network_entity_id = dungeon_state.entity_id".to_string());
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_REGEN_TYPE}"));
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_BUFFS_TYPE}"));
         q
@@ -250,6 +257,12 @@ impl Feed {
         }
         for id in self.store.rows("placeable_interaction_desc").flat_map(interaction_outputs) {
             q.insert(format!("SELECT * FROM item_desc WHERE id = {id}"));
+        }
+        // Dungeon respawn times, per dungeon type.
+        for row in self.store.rows("dungeon_state") {
+            if let Some(id) = self.store.get("building_state", &key(&row[0])).and_then(|b| b.get(3).and_then(int)) {
+                q.insert(format!("SELECT * FROM interior_network_desc WHERE building_id = {id}"));
+            }
         }
         // Trade partner names.
         for row in self.store.rows("trade_session_state") {
@@ -461,7 +474,7 @@ impl Feed {
     /// is_walking, …]: current position, for movement detection.
     fn position(&self) -> Option<Position> {
         let row = self.store.rows("mobile_entity_state").next()?;
-        Some(Position { x: row.get(3).and_then(int)?, z: row.get(4).and_then(int)? })
+        Some(Position { x: row.get(3).and_then(int)?, z: row.get(4).and_then(int)?, dimension: row.get(7).and_then(int)? })
     }
 
     /// `experience_state` = [entity_id, experience_stacks [[skill_id,
@@ -533,6 +546,57 @@ impl Feed {
             }
         }
         any.then_some(m)
+    }
+
+    /// Dungeon entrances: `dungeon_state` = [entity_id, location {x, z,
+    /// dimension}] (small hex tiles; an object in subscribe replies, an
+    /// array in updates), `dimension_network_state` (same entity id) =
+    /// [entity_id, building_id, collapse_respawn_timestamp, rent_entity_id,
+    /// claim_entity_id, entrance_dimension_id, is_collapsed]. The timestamp
+    /// (Unix ms) is 0 while open, the collapse time once cleared (still not
+    /// collapsed), then the respawn time while collapsed (seen live).
+    /// Name via `building_state` → `building_desc`, respawn time via
+    /// `interior_network_desc` = [building_id, dimension_type,
+    /// trigger_collapse_time, respawn_time, …], players inside via
+    /// `interior_player_count_state` = [entity_id,
+    /// dimension_network_entity_id, player_count]. Skipped until its name
+    /// and state are in.
+    fn dungeons(&self) -> Vec<Dungeon> {
+        self.store
+            .rows("dungeon_state")
+            .filter_map(|row| {
+                let id = key(row.first()?);
+                let location = row.get(1)?;
+                let field = |name: &str, index: usize| match location {
+                    Value::Object(o) => o.get(name).and_then(Value::as_f64),
+                    Value::Array(a) => a.get(index).and_then(Value::as_f64),
+                    _ => None,
+                };
+                let network = self.store.get("dimension_network_state", &id)?;
+                let collapsed = network.get(6)?.as_bool()?;
+                let timestamp = network.get(2).and_then(Value::as_f64).filter(|ms| *ms > 0.0).map(|ms| ms / 1000.0);
+                let desc_id = self.store.get("building_state", &id).and_then(|b| b.get(3).and_then(int));
+                let respawn_time = desc_id
+                    .and_then(|d| self.store.get("interior_network_desc", &d.to_string()))
+                    .and_then(|n| n.get(3).and_then(Value::as_f64));
+                let players = self
+                    .store
+                    .rows("interior_player_count_state")
+                    .find(|p| p.get(1).map(key).as_deref() == Some(id.as_str()))
+                    .and_then(|p| p.get(2).and_then(int));
+                Some(Dungeon {
+                    name: self.building_name(&row[0])?,
+                    id,
+                    x: field("x", 0)?,
+                    z: field("z", 1)?,
+                    collapsed,
+                    collapses_at: timestamp.filter(|_| !collapsed),
+                    respawn_at: timestamp.filter(|_| collapsed),
+                    respawn_time,
+                    players,
+                })
+            })
+            .collect()
     }
 
     /// Building name via `building_state` → `building_desc`.
@@ -703,6 +767,7 @@ pub struct RegionData {
     /// Filled orders at this region's markets.
     pub market: Option<MarketCollect>,
     pub escaped_fish: Vec<EscapedFish>,
+    pub dungeons: Vec<Dungeon>,
 }
 
 pub enum RegionUpdate {
@@ -854,6 +919,7 @@ async fn session(
                     trades: feed.trade_offers(),
                     market: feed.market(region),
                     escaped_fish: feed.escaped_fish(),
+                    dungeons: feed.dungeons(),
                 }));
                 first_data = false;
             },
@@ -995,6 +1061,64 @@ mod tests {
         let wanted = feed.wanted_lookups();
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 9"));
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 8"));
+    }
+
+    #[test]
+    fn dungeons_with_name_and_respawn() {
+        let mut feed = Feed::new("7".into());
+        // Rows seen live (region 14): one open, one collapsed.
+        feed.store.apply(&[
+            update("dungeon_state", &[], &[
+                r#"{"entity_id": 1, "location": {"x": 28080, "z": 19031, "dimension": 1}}"#,
+                "[2, [25685, 19631, 1]]",
+            ]),
+            update("dimension_network_state", &[], &[
+                "[1, 1, 0, 0, 11, 399, false]",
+                "[2, 2, 1796045791814, 0, 12, 407, true]",
+            ]),
+            update("building_state", &[], &["[1, 11, 8, 1785852446, 5]", "[2, 12, 10, 853770752, 5]"]),
+            update("interior_player_count_state", &[], &["[1, 1, 2]"]),
+        ]);
+        // Names are a lookup; nothing until they're in.
+        let wanted = feed.wanted_lookups();
+        assert!(wanted.contains("SELECT * FROM building_desc WHERE id = 853770752"));
+        assert!(wanted.contains("SELECT * FROM interior_network_desc WHERE building_id = 853770752"));
+        assert!(feed.dungeons().is_empty());
+        feed.store.apply(&[update("building_desc", &[], &[
+            "[1785852446, [], \"Giant Skitch Dungeon\"]",
+            "[853770752, [], \"Abandoned Immortal Outpost\"]",
+        ])]);
+        feed.store.apply(&[update("interior_network_desc", &[], &["[853770752, [4, {}], 120, 300, [81], false, false]"])]);
+        let mut list = feed.dungeons();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(list, vec![
+            Dungeon {
+                id: "1".into(),
+                name: "Giant Skitch Dungeon".into(),
+                x: 28080.0,
+                z: 19031.0,
+                collapsed: false,
+                collapses_at: None,
+                respawn_at: None,
+                respawn_time: None,
+                players: Some(2),
+            },
+            Dungeon {
+                id: "2".into(),
+                name: "Abandoned Immortal Outpost".into(),
+                x: 25685.0,
+                z: 19631.0,
+                collapsed: true,
+                collapses_at: None,
+                respawn_at: Some(1796045791.814),
+                respawn_time: Some(300.0),
+                players: None,
+            },
+        ]);
+        // Cleared (boss beaten): the timestamp is the collapse time first.
+        feed.store.apply(&[update("dimension_network_state", &["[1, 1, 0, 0, 11, 399, false]"], &["[1, 1, 1796045748047, 0, 11, 399, false]"])]);
+        let cleared = feed.dungeons().into_iter().find(|d| d.id == "1").unwrap();
+        assert_eq!((cleared.collapses_at, cleared.respawn_at, cleared.is_open()), (Some(1796045748.047), None, false));
     }
 
     #[test]
