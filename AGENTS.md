@@ -1049,13 +1049,22 @@ connection. Replaced by the relay (user request).
   rate-based ETA had been removed as too inaccurate / flickery). Shown
   only for the current craft in the floating windows (normal: `65% ·
   12m` next to the name; compact: `12m left` inside the bar) and the
-  main window card's status line. `Craft::eta_left`: rate = the
-  player's **own** progress (`mark_worked` samples) over the last 5 min
-  (`ETA_WINDOW`; includes short rests, so it's the real pace, not the
-  swing speed), needs ≥ 3 samples over ≥ 20s. Stored as an **end time**
-  that counts down; a new estimate replaces it only when it differs by
-  more than 20% of the time left (min 30s), so it doesn't jump with
-  every action. Shown coarse, without `~` (user: being an estimate is
+  main window card's status line. `Craft::eta_left`, two cases:
+  - **Fits in the current stamina** (stamina refills = `0x`, see below;
+    user request): no rest is ahead, so time left = progress left /
+    **working pace** (`working_rate`: steps between the player's own
+    progress samples at most 10s apart (`WORK_GAP`), last 5 min, ≥ 3
+    steps; rests and the first action after one left out). User report:
+    the average with rests said 2–3 min for 30s of work. Recomputed on
+    every render (shown coarse, so it doesn't flicker); holds while
+    paused.
+  - **Otherwise** (refills needed, or stamina cost not measured yet):
+    rate = the player's **own** progress (`mark_worked` samples) over
+    the last 5 min (`ETA_WINDOW`; includes rests, so it's the real
+    pace with refills, not the swing speed), needs ≥ 3 samples over ≥
+    20s. Stored as an **end time** that counts down; a new estimate
+    replaces it only when it differs by more than 20% of the time left
+    (min 30s), so it doesn't jump with every action. Shown coarse, without `~` (user: being an estimate is
   implied) (`types::rough_duration_string`: `<15s`, `<30s`, `<1m`,
   minutes under 10m, 5-minute steps under an hour, 15-minute steps
   after). Hidden when not worked on for 5 min. Percent done is still

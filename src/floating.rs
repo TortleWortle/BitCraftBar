@@ -456,7 +456,7 @@ pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
                         // request): "65% · 12m · 1x".
                         .child(div().flex_none().child(
                             std::iter::once(c.percent_string())
-                                .chain(c.eta_left(now).map(rough_duration_string))
+                                .chain(c.eta_left(&m.stamina, now).map(rough_duration_string))
                                 .chain(c.stamina_refills(&m.stamina, now).map(refills_string))
                                 .collect::<Vec<_>>()
                                 .join(" · "),
@@ -1064,7 +1064,7 @@ fn compact_bars(m: &Model, shown: Option<Report>, theme: Theme) -> impl IntoElem
             // Rough time left and stamina refills inside the bar (user
             // request): "12m left · 1x".
             let left = c
-                .eta_left(m.now)
+                .eta_left(&m.stamina, m.now)
                 .map(|s| format!("{} left", rough_duration_string(s)))
                 .into_iter()
                 .chain(c.stamina_refills(&m.stamina, m.now).map(refills_string))

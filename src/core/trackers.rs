@@ -258,6 +258,11 @@ pub struct Craft {
 pub const ETA_WINDOW: f64 = 300.0;
 /// Need this much time between the first and last sample.
 const ETA_MIN_SPAN: f64 = 20.0;
+/// Gaps between the player's own progress updates up to this long are
+/// working (an action every ~1–3s); longer ones are rests.
+const WORK_GAP: f64 = 10.0;
+/// Working steps (gaps ≤ `WORK_GAP`) needed for the working pace.
+const WORK_MIN_STEPS: usize = 3;
 
 impl Craft {
     pub fn fraction(&self) -> f64 {
@@ -273,13 +278,23 @@ impl Craft {
         format!("{}%", (self.fraction() * 100.0).floor() as i64)
     }
 
-    /// Rough time left at the player's recent pace (user request; an
-    /// earlier exact ETA was removed for flickering). None while unknown,
-    /// done, or not worked on for `ETA_WINDOW`.
-    pub fn eta_left(&self, now: f64) -> Option<f64> {
-        let end = self.eta_end?;
+    /// Rough time left (user request; an earlier exact ETA was removed
+    /// for flickering). When the current stamina finishes it (0 refills),
+    /// no rest is ahead: time left at the working pace, rests left out
+    /// (user report: the average with rests said 2–3 min for 30s of
+    /// work). Else the recent pace with rests (`eta_end`), counting down.
+    /// None while unknown, done, or not worked on for `ETA_WINDOW`.
+    pub fn eta_left(&self, stamina: &StaminaTracker, now: f64) -> Option<f64> {
         let recent = self.worked_at.is_some_and(|t| now - t <= ETA_WINDOW);
-        (recent && !self.is_complete()).then(|| (end - now).max(0.0))
+        if !recent || self.is_complete() {
+            return None;
+        }
+        if self.stamina_refills(stamina, now) == Some(0)
+            && let Some(rate) = working_rate(&self.samples, now)
+        {
+            return Some((self.total - self.progress).max(0) as f64 / rate);
+        }
+        Some((self.eta_end? - now).max(0.0))
     }
 
     /// Times the player has to refill stamina to finish this craft
@@ -319,6 +334,22 @@ impl Craft {
             self.eta_end = Some(estimate);
         }
     }
+}
+
+/// Progress per second while working: steps between consecutive own
+/// progress samples at most `WORK_GAP` apart, in the last `ETA_WINDOW`
+/// (rests, and the first action after one, left out).
+fn working_rate(samples: &[(f64, i64)], now: f64) -> Option<f64> {
+    let (mut time, mut made, mut steps) = (0.0, 0, 0);
+    for w in samples.windows(2).filter(|w| now - w[0].0 <= ETA_WINDOW) {
+        let (dt, dp) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+        if dt > 0.0 && dt <= WORK_GAP && dp > 0 {
+            time += dt;
+            made += dp;
+            steps += 1;
+        }
+    }
+    (steps >= WORK_MIN_STEPS && made > 0).then(|| made as f64 / time)
 }
 
 /// A stamina change counts toward a craft when it's this close to one of
@@ -993,16 +1024,69 @@ mod tests {
         for i in 1..=10 {
             work(&mut crafts, i as f64 * 2.0, i * 10);
         }
+        // Stamina unknown: the recent pace, rests included.
+        let none = StaminaTracker::default();
         // Too short a span (18s) for an estimate yet.
-        assert_eq!(crafts.crafts["1"].eta_left(20.0), None);
+        assert_eq!(crafts.crafts["1"].eta_left(&none, 20.0), None);
         work(&mut crafts, 22.0, 110);
         // 890 left at 5/s = 178s.
-        assert_eq!(crafts.crafts["1"].eta_left(22.0).map(f64::round), Some(178.0));
+        assert_eq!(crafts.crafts["1"].eta_left(&none, 22.0).map(f64::round), Some(178.0));
         // A slightly slower action doesn't move it; it counts down.
         work(&mut crafts, 25.0, 120);
-        assert_eq!(crafts.crafts["1"].eta_left(25.0).map(f64::round), Some(175.0));
+        assert_eq!(crafts.crafts["1"].eta_left(&none, 25.0).map(f64::round), Some(175.0));
         // Not worked on for 5 minutes: unknown again.
-        assert_eq!(crafts.crafts["1"].eta_left(25.0 + ETA_WINDOW + 1.0), None);
+        assert_eq!(crafts.crafts["1"].eta_left(&none, 25.0 + ETA_WINDOW + 1.0), None);
+    }
+
+    #[test]
+    fn craft_eta_without_rests_within_one_bar() {
+        let info = CraftInfo {
+            id: "1".into(),
+            name: "Plank".into(),
+            building: None,
+            progress: 0,
+            total: 300,
+            completed: false,
+            kind: None,
+            tier: None,
+            skill: None,
+        };
+        let mut crafts = CraftTracker::default();
+        crafts.update(&[info]);
+        let mut stamina = StaminaTracker::default();
+        stamina.set_reported_max(Some(100.0), 0.0);
+        stamina.handle(20.0, 0.0);
+        // 10 progress per 2s action for 1 stamina, out of stamina at 20s.
+        let mut t = 0.0;
+        let mut p = 0;
+        let mut s = 20.0;
+        let mut act = |crafts: &mut CraftTracker, stamina: &mut StaminaTracker, t: &mut f64, p: &mut i64, s: &mut f64| {
+            *t += 2.0;
+            *p += 10;
+            *s -= 1.0;
+            crafts.handle_progress("1", *p, *t);
+            crafts.mark_worked("1");
+            stamina.handle(*s, *t);
+        };
+        for _ in 0..10 {
+            act(&mut crafts, &mut stamina, &mut t, &mut p, &mut s);
+        }
+        // Rest to a full bar (ticks up until 5s before working again),
+        // then 10 more actions.
+        for k in 1..=9 {
+            stamina.handle(10.0 + k as f64 * 10.0, t + k as f64 * 11.5);
+        }
+        s = 100.0;
+        t += 108.0;
+        for _ in 0..10 {
+            act(&mut crafts, &mut stamina, &mut t, &mut p, &mut s);
+        }
+        let craft = crafts.crafts["1"].clone();
+        // 100 left = 10 stamina, 90 in stock: no rest ahead. Working pace
+        // 5/s → 20s; the average with the rest would say ~65s.
+        assert_eq!(craft.stamina_refills(&stamina, t), Some(0));
+        assert_eq!(craft.eta_left(&stamina, t).map(f64::round), Some(20.0));
+        assert!(craft.eta_left(&StaminaTracker::default(), t).unwrap() > 60.0);
     }
 
     #[test]
