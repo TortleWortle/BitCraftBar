@@ -109,6 +109,9 @@ pub struct Dungeon {
     pub respawn_time: Option<f64>,
     /// Players inside (`interior_player_count_state`).
     pub players: Option<i64>,
+    /// `building_desc.functions[0].level` (1 Giant Skitch Dungeon, 2
+    /// Abandoned Immortal Outpost, 3 Starseeker Armory, 7 Araknir Den).
+    pub tier: Option<i64>,
 }
 
 impl Dungeon {

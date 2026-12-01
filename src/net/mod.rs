@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::core::placeables::Placeable;
 use crate::core::types::{
     CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
     TradeOffer,
@@ -45,6 +46,8 @@ pub enum NetEvent {
     RelayCrafts(Vec<CraftInfo>),
     RelayPassiveCrafts(Vec<PassiveCraft>),
     RelayPlants(Vec<Plant>),
+    /// Placeables other than crops (trees, traps, sifters, …; all regions).
+    RelayPlaceables(Vec<Placeable>),
     /// The player's started buffs (`active_buff_state`).
     RelayBuffs(Vec<RawBuff>),
     /// Food buff types (`buff_desc`).
@@ -297,6 +300,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
             emit(NetEvent::RelayCrafts(data.values().flat_map(|d| d.crafts.clone()).collect()));
             emit(NetEvent::RelayPassiveCrafts(data.values().flat_map(|d| d.passive.clone()).collect()));
             emit(NetEvent::RelayPlants(data.values().flat_map(|d| d.plants.clone()).collect()));
+            emit(NetEvent::RelayPlaceables(data.values().flat_map(|d| d.placeables.clone()).collect()));
         }
         // The player's own rows (XP, stamina, buffs, stats, online status)
         // are in the region the player is in: the one that has

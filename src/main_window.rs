@@ -14,7 +14,8 @@ use crate::core::status::HealthStatus;
 use crate::sound::Sound;
 use crate::core::dungeons;
 use crate::core::types::Rarity;
-use crate::settings::{FishAlerts, SoundSettings};
+use crate::core::placeables::Category;
+use crate::settings::{FishAlerts, Settings, SoundSettings};
 use crate::model::Model;
 use crate::ui::{
     AppState, MAX_RESULTS_SHOWN, Theme, button, craft_rows, divider, dot, group_thousands, section_title, status_color,
@@ -130,7 +131,7 @@ impl MainWindow {
     /// One character: the floating window's content (status line, bars,
     /// plants / passive / crafts badges) plus total XP and every craft's
     /// progress. Header buttons: mute sounds, floating window, remove.
-    fn card(&self, i: usize, m: &Model, muted: bool, floating: bool, theme: Theme) -> impl IntoElement {
+    fn card(&self, i: usize, m: &Model, muted: bool, floating: bool, shown: &[Category], theme: Theme) -> impl IntoElement {
         let overall = AppState::display_status(m);
         let (st_mute, st_float, st_remove) = (self.state.clone(), self.state.clone(), self.state.clone());
         let (id_mute, id_float, id_remove) = (m.user_id.clone(), m.user_id.clone(), m.user_id.clone());
@@ -185,12 +186,12 @@ impl MainWindow {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(px(50.0)).flex_none().text_color(theme.secondary).child("Total XP"))
+                    .child(div().w(px(crate::floating::LABEL_WIDTH)).flex_none().text_color(theme.secondary).child("Total XP"))
                     .child(m.experience.total.map_or("–".into(), group_thousands))
                     .into_any_element(),
             );
             body.push(divider(theme).into_any_element());
-            body.push(crate::floating::summaries(m, theme).into_any_element());
+            body.push(crate::floating::summaries(m, shown, theme).into_any_element());
             let crafts = m.crafts.sorted();
             if !crafts.is_empty() {
                 body.push(divider(theme).into_any_element());
@@ -351,6 +352,51 @@ impl MainWindow {
             )
     }
 
+    /// Floating window sections (user request): per section, whether the
+    /// floating windows (and cards) show it, and whether it notifies when
+    /// something in it is finished / ready (trees: once mature).
+    fn section_settings(&self, settings: &Settings, theme: Theme) -> impl IntoElement {
+        let cell = |id: (&'static str, usize), on: bool, set: Box<dyn Fn(&mut Settings, bool)>| {
+            let state = self.state.clone();
+            div()
+                .id(id)
+                .w(px(52.0))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .child(checkbox(on, theme))
+                .on_click(move |_, _, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        set(&mut s.settings, !on);
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+        };
+        let heading = |text: &'static str| div().w(px(52.0)).flex_none().flex().justify_center().text_color(theme.secondary).child(text);
+        let rows = Category::ALL.into_iter().enumerate().map(|(i, section)| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(80.0)).flex_none().child(section.label()))
+                .child(div().flex_1().min_w_0().text_color(theme.secondary).child(section.description()))
+                .child(cell(("section-show", i), settings.shows(section), Box::new(move |s, on| s.set_shown(section, on))))
+                .child(cell(("section-notify", i), settings.notifies(section), Box::new(move |s, on| s.set_notifies(section, on))))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(section_title("Sections"))
+            .child(div().text_color(theme.secondary).child(
+                "Shown in the floating windows and the cards above (Plants, Crafts and Passive always; the others when the character has any), and whether they notify when something is finished or ready to collect.",
+            ))
+            .child(div().flex().items_center().gap_2().child(div().flex_1()).child(heading("Show")).child(heading("Notify")))
+            .children(rows)
+    }
+
     /// Escaped fish alerts (user request): one checkbox per rarity the
     /// fish awards, each switching its notification and sound.
     fn fish_alerts(&self, alerts: &FishAlerts, theme: Theme) -> impl IntoElement {
@@ -389,10 +435,16 @@ impl MainWindow {
     /// Nearby dungeons (user request): how far "nearby" is, for the
     /// dungeon list and the respawn alerts (Off disables both), and how
     /// early the respawn alert comes.
-    fn dungeon_settings(&self, range: u32, lead: u32, theme: Theme) -> impl IntoElement {
+    fn dungeon_settings(&self, state: &AppState, theme: Theme) -> impl IntoElement {
+        let (range, lead, hidden) =
+            (state.settings.dungeon_range, state.settings.dungeon_alert_lead, &state.settings.dungeon_hidden_tiers);
         let ranges = dungeons::RANGES.into_iter().enumerate().map(|(i, value)| {
             let state = self.state.clone();
-            let label = if value == 0 { "Off".to_string() } else { group_thousands(value as i64) };
+            let label = match value {
+                0 => "Off".to_string(),
+                dungeons::GLOBAL => "Global".to_string(),
+                v => group_thousands(v as i64),
+            };
             choice(("range", i), label, value == range, theme)
                 .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_range(value, cx)))
         });
@@ -402,6 +454,25 @@ impl MainWindow {
             choice(("lead", i), label, value == lead, theme)
                 .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_alert_lead(value, cx)))
         });
+        // Tier filter (user request): the tiers seen so far; unchecked =
+        // hidden from the lists and alerts.
+        let tiers: Vec<gpui::Stateful<gpui::Div>> = state
+            .dungeon_tiers()
+            .into_iter()
+            .map(|tier| {
+                let state = self.state.clone();
+                let on = !hidden.contains(&tier);
+                div()
+                    .id(("dungeon-tier", tier as usize))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .child(checkbox(on, theme))
+                    .child(format!("T{tier}"))
+                    .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.toggle_dungeon_tier(tier, cx)))
+            })
+            .collect();
         let row = |label: &'static str, choices: Vec<gpui::Stateful<gpui::Div>>, unit: Option<&'static str>| {
             div()
                 .flex()
@@ -424,9 +495,10 @@ impl MainWindow {
             .gap_1p5()
             .child(section_title("Nearby dungeons"))
             .child(div().text_color(theme.secondary).child(
-                "Dungeons within this many tiles of the character (or of the entrance, while inside) are listed, and alert when they respawn.",
+                "Dungeons within this many tiles of the character (or of the entrance, while inside), or every mirrored region's with Global, are listed and alert when they respawn.",
             ))
             .child(row("Range", ranges.collect(), Some("tiles")))
+            .when(!tiers.is_empty(), |d| d.child(row("Tiers", tiers, None)))
             .child(row("Alert", leads.collect(), None))
     }
 
@@ -558,6 +630,7 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
         let state = self.state.read(cx);
+        let shown = state.settings.shown_sections();
         let cards: Vec<gpui::AnyElement> = state
             .characters
             .iter()
@@ -565,7 +638,7 @@ impl Render for MainWindow {
             .map(|(i, m)| {
                 let muted = state.settings.character(&m.user_id).is_some_and(|c| c.muted);
                 let floating = state.floating.contains_key(&m.user_id);
-                self.card(i, m, muted, floating, theme).into_any_element()
+                self.card(i, m, muted, floating, &shown, theme).into_any_element()
             })
             .collect();
         let empty = cards.is_empty();
@@ -581,9 +654,11 @@ impl Render for MainWindow {
         body.push(divider(theme).into_any_element());
         body.push(self.sounds(&state.settings.sounds, theme).into_any_element());
         body.push(divider(theme).into_any_element());
+        body.push(self.section_settings(&state.settings, theme).into_any_element());
+        body.push(divider(theme).into_any_element());
         body.push(self.fish_alerts(&state.settings.escaped_fish, theme).into_any_element());
         body.push(divider(theme).into_any_element());
-        body.push(self.dungeon_settings(state.settings.dungeon_range, state.settings.dungeon_alert_lead, theme).into_any_element());
+        body.push(self.dungeon_settings(state, theme).into_any_element());
         if let Some(release) = &state.update {
             body.push(divider(theme).into_any_element());
             body.push(update_row(release, theme).into_any_element());

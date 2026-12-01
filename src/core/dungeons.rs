@@ -1,5 +1,6 @@
 //! Dungeon entrances near the character (user request: track and alert
-//! when nearby dungeons respawn, within a configurable range).
+//! when nearby dungeons respawn, within a configurable range, or every
+//! mirrored region's: "global"; filtered by tier).
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,8 +10,36 @@ use crate::core::types::Dungeon;
 /// dungeon's surroundings plus its nearest neighbors (region 14's
 /// entrances are ~800–3,000 tiles apart).
 pub const DEFAULT_RANGE: u32 = 1000;
+/// Range setting for every dungeon in every mirrored region, however far.
+pub const GLOBAL: u32 = u32::MAX;
 /// Range choices in the main window (0 = off).
-pub const RANGES: [u32; 6] = [0, 250, 500, 1000, 2500, 5000];
+pub const RANGES: [u32; 7] = [0, 250, 500, 1000, 2500, 5000, GLOBAL];
+
+/// Which dungeons are listed and alert: within `range` tiles (0 = none,
+/// infinite = global) and not of a hidden tier (unknown tier: shown).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DungeonFilter {
+    pub range: f64,
+    pub hidden_tiers: Vec<i64>,
+}
+
+impl DungeonFilter {
+    /// From the settings (`dungeon_range`, `dungeon_hidden_tiers`).
+    pub fn new(range: u32, hidden_tiers: &[i64]) -> Self {
+        let range = if range == GLOBAL { f64::INFINITY } else { range as f64 };
+        Self { range, hidden_tiers: hidden_tiers.to_vec() }
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.range <= 0.0
+    }
+
+    /// `distance`: infinite when the character's position is unknown (only
+    /// global includes it then).
+    pub fn wants(&self, d: &Dungeon, distance: f64) -> bool {
+        !self.is_off() && distance <= self.range && !d.tier.is_some_and(|t| self.hidden_tiers.contains(&t))
+    }
+}
 /// Seconds before the respawn to alert (settings `dungeon_alert_lead`;
 /// user request: 0 = when it opens).
 pub const DEFAULT_LEAD: u32 = 10;
@@ -63,19 +92,34 @@ impl DungeonTracker {
         due
     }
 
-    /// Dungeons within `range` tiles of `from`, nearest first, with their
-    /// distance.
-    pub fn nearby(&self, from: (f64, f64), range: f64) -> Vec<(Dungeon, f64)> {
-        let mut list: Vec<(Dungeon, f64)> =
-            self.dungeons.iter().map(|d| (d.clone(), d.distance(from))).filter(|(_, dist)| *dist <= range).collect();
-        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+    /// Dungeons `filter` wants, nearest first (then by name), with their
+    /// distance from `from` (infinite when it's unknown).
+    pub fn nearby(&self, from: Option<(f64, f64)>, filter: &DungeonFilter) -> Vec<(Dungeon, f64)> {
+        let mut list: Vec<(Dungeon, f64)> = self
+            .dungeons
+            .iter()
+            .map(|d| (d.clone(), distance(d, from)))
+            .filter(|(d, dist)| filter.wants(d, *dist))
+            .collect();
+        list.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.name.cmp(&b.0.name)));
         list
+    }
+
+    /// Every tier among the known dungeons, ascending (tier filter).
+    pub fn tiers(&self) -> Vec<i64> {
+        let tiers: std::collections::BTreeSet<i64> = self.dungeons.iter().filter_map(|d| d.tier).collect();
+        tiers.into_iter().collect()
     }
 }
 
-/// "20 tiles", "1,250 tiles".
-pub fn distance_string(tiles: f64) -> String {
-    format!("{} tiles", crate::core::types::group_thousands(tiles.round() as i64))
+/// Distance from `from`; infinite when the position is unknown.
+pub fn distance(d: &Dungeon, from: Option<(f64, f64)>) -> f64 {
+    from.map_or(f64::INFINITY, |f| d.distance(f))
+}
+
+/// "20 tiles", "1,250 tiles"; None when the distance is unknown.
+pub fn distance_string(tiles: f64) -> Option<String> {
+    tiles.is_finite().then(|| format!("{} tiles", crate::core::types::group_thousands(tiles.round() as i64)))
 }
 
 #[cfg(test)]
@@ -93,6 +137,7 @@ mod tests {
             respawn_at: collapsed.then_some(100.0),
             respawn_time: Some(300.0),
             players: None,
+            tier: Some(1),
         }
     }
 
@@ -139,9 +184,31 @@ mod tests {
         let mut t = DungeonTracker::default();
         t.update(vec![dungeon("far", 1500.0, false), dungeon("near", -20.0, false), dungeon("mid", 785.0, false)]);
         let ids = |list: Vec<(Dungeon, f64)>| list.into_iter().map(|(d, _)| d.id).collect::<Vec<_>>();
-        assert_eq!(ids(t.nearby((0.0, 0.0), 1000.0)), ["near", "mid"]);
-        assert_eq!(ids(t.nearby((0.0, 0.0), 500.0)), ["near"]);
-        assert_eq!(t.nearby((0.0, 0.0), 1000.0)[0].1, 20.0);
-        assert_eq!(distance_string(1249.6), "1,250 tiles");
+        let range = |r| DungeonFilter::new(r, &[]);
+        let here = Some((0.0, 0.0));
+        assert_eq!(ids(t.nearby(here, &range(1000))), ["near", "mid"]);
+        assert_eq!(ids(t.nearby(here, &range(500))), ["near"]);
+        assert_eq!(t.nearby(here, &range(1000))[0].1, 20.0);
+        assert!(t.nearby(here, &range(0)).is_empty());
+        // Global: everything, also without a position.
+        assert_eq!(ids(t.nearby(here, &range(GLOBAL))), ["near", "mid", "far"]);
+        assert_eq!(t.nearby(None, &range(GLOBAL)).len(), 3);
+        assert!(t.nearby(None, &range(5000)).is_empty());
+        assert_eq!(distance_string(1249.6).as_deref(), Some("1,250 tiles"));
+        assert_eq!(distance_string(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn hidden_tiers_filtered_unknown_kept() {
+        let mut t = DungeonTracker::default();
+        let mut t3 = dungeon("t3", 10.0, false);
+        t3.tier = Some(3);
+        let mut unknown = dungeon("unknown", 10.0, false);
+        unknown.tier = None;
+        t.update(vec![dungeon("t1", 10.0, false), t3, unknown]);
+        assert_eq!(t.tiers(), [1, 3]);
+        let filter = DungeonFilter::new(GLOBAL, &[1]);
+        let ids: Vec<_> = t.nearby(Some((0.0, 0.0)), &filter).into_iter().map(|(d, _)| d.id).collect();
+        assert_eq!(ids, ["t3", "unknown"]);
     }
 }

@@ -16,6 +16,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
+use crate::core::placeables::{self, Category, Interaction, Placeable};
+#[cfg(test)]
+use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
     CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
@@ -157,6 +160,9 @@ struct Feed {
     /// When each plant was seen switching to a growing stage (live only).
     growing_since: HashMap<String, f64>,
     growing_ids: HashSet<String>,
+    /// Placeables (not crops): entity id → (stage's placeable id, when it
+    /// was seen switching to it; None at a connection's first data).
+    stage_seen: HashMap<String, (i64, Option<f64>)>,
     /// Last gather target seen alive (kept with health 0 once it's gone).
     last_gather: Option<Gather>,
 }
@@ -172,6 +178,7 @@ impl Feed {
             next_id: STABLE_QUERY + 1,
             growing_since: HashMap::new(),
             growing_ids: HashSet::new(),
+            stage_seen: HashMap::new(),
             last_gather: None,
         }
     }
@@ -194,6 +201,9 @@ impl Feed {
             // (fallback estimate while a timer row is missing).
             format!("SELECT placeable_growth_timer.* FROM placeable_growth_timer JOIN placeable_state ON placeable_growth_timer.entity_id = placeable_state.entity_id WHERE placeable_state.owner_entity_id = {u}"),
             format!("SELECT placeable_growth_desc.* FROM placeable_growth_desc JOIN placeable_state ON placeable_growth_desc.placeable_id = placeable_state.placeable_id WHERE placeable_state.owner_entity_id = {u}"),
+            // What can be done with each owned placeable type (stage of
+            // traps, trees, sifters, …; escaped fish rewards).
+            format!("SELECT placeable_interaction_desc.* FROM placeable_interaction_desc JOIN placeable_state ON placeable_interaction_desc.placeable_id = placeable_state.placeable_id WHERE placeable_state.owner_entity_id = {u}"),
         ];
         // Food buffs: the character's active buffs + the food buff types'
         // descriptions (names).
@@ -250,12 +260,12 @@ impl Feed {
         for id in self.store.rows("resource_growth_timer").filter_map(|r| r.get(3).and_then(int)) {
             q.insert(format!("SELECT * FROM resource_growth_recipe_desc WHERE id = {id}"));
         }
-        // Escaped fish: what catching it awards (interaction → output
-        // items → rarity). Two rounds; only fish types currently out.
-        for id in self.escaped_fish_rows().filter_map(|r| r.get(2).and_then(int)) {
-            q.insert(format!("SELECT * FROM placeable_interaction_desc WHERE placeable_id = {id}"));
-        }
-        for id in self.store.rows("placeable_interaction_desc").flat_map(interaction_outputs) {
+        // Escaped fish: what catching it awards (interaction, from the
+        // fixed set → output items → rarity). Only fish types currently
+        // out (other placeables' outputs aren't needed).
+        let fish: HashSet<i64> = self.escaped_fish_rows().filter_map(|r| r.get(2).and_then(int)).collect();
+        let fish_interactions = self.store.rows("placeable_interaction_desc").filter(|i| i.get(2).and_then(int).is_some_and(|id| fish.contains(&id)));
+        for id in fish_interactions.flat_map(interaction_outputs) {
             q.insert(format!("SELECT * FROM item_desc WHERE id = {id}"));
         }
         // Dungeon respawn times, per dungeon type.
@@ -559,8 +569,11 @@ impl Feed {
     /// `interior_network_desc` = [building_id, dimension_type,
     /// trigger_collapse_time, respawn_time, …], players inside via
     /// `interior_player_count_state` = [entity_id,
-    /// dimension_network_entity_id, player_count]. Skipped until its name
-    /// and state are in.
+    /// dimension_network_entity_id, player_count]. Tier = `building_desc`
+    /// functions (column 1, `[[function_type, level, …]]`) level: dungeons
+    /// have one function (type 999) whose level orders them (1 Giant Skitch
+    /// Dungeon … 7 Araknir Den; `interior_instance_desc.tier` is 1 for all).
+    /// Skipped until its name and state are in.
     fn dungeons(&self) -> Vec<Dungeon> {
         self.store
             .rows("dungeon_state")
@@ -579,6 +592,10 @@ impl Feed {
                 let respawn_time = desc_id
                     .and_then(|d| self.store.get("interior_network_desc", &d.to_string()))
                     .and_then(|n| n.get(3).and_then(Value::as_f64));
+                let tier = desc_id
+                    .and_then(|d| self.store.get("building_desc", &d.to_string()))
+                    .and_then(|b| b.get(1)?.as_array()?.first()?.as_array()?.get(1).and_then(int))
+                    .filter(|t| *t > 0);
                 let players = self
                     .store
                     .rows("interior_player_count_state")
@@ -594,6 +611,7 @@ impl Feed {
                     respawn_at: timestamp.filter(|_| collapsed),
                     respawn_time,
                     players,
+                    tier,
                 })
             })
             .collect()
@@ -706,7 +724,10 @@ impl Feed {
             let Some(placeable_id) = row.get(2).and_then(int) else { continue };
             let Some(desc) = self.store.get("placeable_desc", &placeable_id.to_string()) else { continue };
             let Some(name) = desc.get(1).and_then(Value::as_str).map(str::to_string) else { continue };
-            if desc.get(2).and_then(Value::as_str) == Some(ESCAPED_FISH_TAG) {
+            // Escaped fish and the other tracked placeables (a "Growing
+            // Sagi Bird" isn't a crop) have their own lists.
+            let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
+            if tag == ESCAPED_FISH_TAG || Category::from_tag(tag).is_some() {
                 continue;
             }
             let tier = desc.get(3).and_then(int).unwrap_or(0);
@@ -729,6 +750,105 @@ impl Feed {
         self.growing_ids = growing;
         plants
     }
+
+    /// Placeables other than crops (trees, animals, traps, lobster traps,
+    /// sifters, …; [`Category::from_tag`]). Stage from the catalog
+    /// ([`placeables::classify`]): `placeable_growth_desc` = [id,
+    /// placeable_id, time [min, max], outcomes, show_time_left,
+    /// outcomes_v_2 (option of [[probability, placeable_id, …]])],
+    /// `placeable_interaction_desc` = [id, verb_phrase, placeable_id, …,
+    /// output_item_stacks (6), …, on_destroy_outcomes (19, like
+    /// outcomes_v_2)]. Timer end: `placeable_growth_timer`, like plants.
+    fn placeables(&mut self, initial: bool) -> Vec<Placeable> {
+        let now = now();
+        let ends: HashMap<String, f64> = self
+            .store
+            .rows("placeable_growth_timer")
+            .filter_map(|t| {
+                let at = t.get(1)?.as_array()?;
+                (at.first().and_then(int) == Some(1)).then_some(())?;
+                Some((key(t.get(2)?), at.get(1).and_then(date)?))
+            })
+            .collect();
+        let mut growth: HashMap<i64, (Vec<i64>, Option<f64>)> = HashMap::new();
+        for d in self.store.rows("placeable_growth_desc") {
+            let Some(id) = d.get(1).and_then(int) else { continue };
+            let max = d.get(2).and_then(Value::as_array).and_then(|t| t.iter().filter_map(Value::as_f64).reduce(f64::max));
+            let outcomes = match d.get(5).map(outcome_ids) {
+                Some(Some(ids)) => ids,
+                // No v2 outcomes: the old list ([[probability, id]]).
+                _ => d.get(3).and_then(Value::as_array).into_iter().flatten().filter_map(entry_placeable).filter(|id| *id != 0).collect(),
+            };
+            let g = growth.entry(id).or_default();
+            g.0.extend(outcomes);
+            g.1 = match (g.1, max) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        let mut interactions: HashMap<i64, Vec<Interaction>> = HashMap::new();
+        for i in self.store.rows("placeable_interaction_desc") {
+            let Some(id) = i.get(2).and_then(int) else { continue };
+            interactions.entry(id).or_default().push(Interaction {
+                verb: i.get(1).and_then(Value::as_str).unwrap_or_default().to_string(),
+                gives_items: i.get(6).and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+                turns_into: i.get(19).and_then(outcome_ids).unwrap_or_default(),
+            });
+        }
+        let mut list = Vec::new();
+        let mut seen = HashMap::new();
+        for row in self.store.rows("placeable_state") {
+            let id = key(&row[0]);
+            let Some(placeable_id) = row.get(2).and_then(int) else { continue };
+            let Some(desc) = self.store.get("placeable_desc", &placeable_id.to_string()) else { continue };
+            let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
+            let Some(category) = Category::from_tag(tag) else { continue };
+            let name = desc.get(1).and_then(Value::as_str).unwrap_or_default().to_string();
+            // Same stage as before: keep when it was seen starting.
+            let started_at = match self.stage_seen.get(&id) {
+                Some((pid, at)) if *pid == placeable_id => *at,
+                _ => (!initial).then_some(now),
+            };
+            seen.insert(id.clone(), (placeable_id, started_at));
+            let timer = growth.get(&placeable_id);
+            let stage = placeables::classify(timer.map(|g| g.0.as_slice()), interactions.get(&placeable_id).map_or(&[], Vec::as_slice));
+            list.push(Placeable {
+                kind: placeables::kind(category, tag, &name),
+                tier: desc.get(3).and_then(int).filter(|t| *t > 0),
+                category,
+                stage,
+                ends_at: ends.get(&id).copied(),
+                started_at,
+                duration: timer.and_then(|g| g.1),
+                name,
+                id,
+            });
+        }
+        self.stage_seen = seen;
+        list
+    }
+}
+
+/// Placeable ids of an outcome list: option `[0 (some), [[probability,
+/// placeable_id, radius_min, radius_max], …]]` (entries may be objects);
+/// despawn (0) left out. None: the option is none.
+fn outcome_ids(v: &Value) -> Option<Vec<i64>> {
+    let list = match v {
+        Value::Array(a) if a.len() == 2 && a[0].is_number() => (int(&a[0]) == Some(0)).then(|| a[1].as_array()).flatten()?,
+        Value::Object(o) => o.get("some")?.as_array()?,
+        _ => return None,
+    };
+    Some(list.iter().filter_map(entry_placeable).filter(|id| *id != 0).collect())
+}
+
+/// `placeable_id` of an outcome entry: `[probability, placeable_id, …]` or
+/// an object.
+fn entry_placeable(entry: &Value) -> Option<i64> {
+    match entry {
+        Value::Array(a) => a.get(1).and_then(int),
+        Value::Object(o) => o.get("placeable_id").and_then(int),
+        _ => None,
+    }
 }
 
 /// Item ids a `placeable_interaction_desc` row gives (column 6,
@@ -750,6 +870,8 @@ pub struct RegionData {
     pub crafts: Vec<CraftInfo>,
     pub passive: Vec<PassiveCraft>,
     pub plants: Vec<Plant>,
+    /// Placeables other than crops (trees, traps, sifters, …).
+    pub placeables: Vec<Placeable>,
     /// Player's started buffs (meaningful in the player's region only).
     pub buffs: Vec<RawBuff>,
     pub food_descs: HashMap<i64, FoodBuffDesc>,
@@ -905,6 +1027,7 @@ async fn session(
                     crafts: feed.crafts(),
                     passive: feed.passive_crafts(),
                     plants: feed.plants(first_data),
+                    placeables: feed.placeables(first_data),
                     buffs: feed.buffs(),
                     food_descs: feed.food_descs(),
                     signed_in: feed.signed_in(),
@@ -1020,13 +1143,17 @@ mod tests {
         ]);
         // Only the crop is a plant.
         assert_eq!(feed.plants(true).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
-        // Reward unknown until the interaction and its items are looked up.
-        assert!(feed.wanted_lookups().contains("SELECT * FROM placeable_interaction_desc WHERE placeable_id = 333807239"));
+        // Reward unknown until the interaction (fixed set) and its items
+        // (lookup) are in.
+        assert!(feed.stable_queries().iter().any(|q| q.starts_with("SELECT placeable_interaction_desc.*")));
         assert_eq!(feed.escaped_fish()[0].reward, None);
         feed.store.apply(&[update("placeable_interaction_desc", &[], &[
             "[1, \"Fish\", 333807239, [], [], [], [[71, 1, [0, []], [0, 0]], [72, 1, [0, []], [0, 0]]]]",
+            // The crop's harvest: its items aren't looked up.
+            "[2, \"Harvest\", 55, [], [], [], [[80, 1, [0, []], [0, 0]]]]",
         ])]);
         assert!(feed.wanted_lookups().contains("SELECT * FROM item_desc WHERE id = 71"));
+        assert!(!feed.wanted_lookups().contains("SELECT * FROM item_desc WHERE id = 80"));
         // Clever Centro (uncommon) + a knowledge item (default).
         feed.store.apply(&[update("item_desc", &[], &[
             "[71, \"Clever Centro\", \"\", 600, 0, 0, 0, \"\", \"\", 4, \"Fleeing Ocean Fish\", [2, {}]]",
@@ -1041,6 +1168,77 @@ mod tests {
                 ends_at: Some(1795970773.781186),
             }]
         );
+    }
+
+    #[test]
+    fn placeables_with_stage_and_timer() {
+        let mut feed = Feed::new("7".into());
+        // Shapes as seen on the relay (catalog rows: objects with nested
+        // arrays): a baited lobster trap (24h timer), a full sifter, an
+        // empty lobster trap, a growing oak, and a growing Sagi bird
+        // (not a crop, despite the name).
+        feed.store.apply(&[
+            update("placeable_state", &[], &[
+                "[900, 7, 1463003037, 0]",
+                "[901, 7, 1517062522, 0]",
+                "[902, 7, 205135446, 0]",
+                "[903, 7, 243750549, 0]",
+                "[904, 7, 1173223928, 0]",
+            ]),
+            update("placeable_desc", &[], &[
+                r#"{"id": 1463003037, "name": "Rough Baited Lobster Trap", "tag": "Fishing Trap", "tier": 1}"#,
+                r#"{"id": 1517062522, "name": "Full Rough Sift Collector", "tag": "Sift", "tier": 1}"#,
+                r#"{"id": 205135446, "name": "Rough Lobster Trap", "tag": "Fishing Trap", "tier": 1}"#,
+                r#"{"id": 243750549, "name": "Fertile Oak Tree", "tag": "Plantable Tree", "tier": 1}"#,
+                r#"{"id": 1173223928, "name": "Growing Sagi Bird", "tag": "Tameable Animal", "tier": 1}"#,
+            ]),
+            update("placeable_growth_desc", &[], &[
+                r#"{"id": 1, "placeable_id": 1463003037, "time": [86400, 86400], "outcomes": [], "show_time_left": true, "outcomes_v_2": [0, [[1, 385326325, 0, 0]]]}"#,
+                r#"{"id": 2, "placeable_id": 243750549, "time": [28800, 28800], "outcomes": [], "show_time_left": true, "outcomes_v_2": [0, [[1, 1765393573, 0, 0]]]}"#,
+                r#"{"id": 3, "placeable_id": 1173223928, "time": [10, 15], "outcomes": [], "show_time_left": true, "outcomes_v_2": [0, [[60, 2141280508, 0, 0], [40, 1831837613, 0, 0]]]}"#,
+            ]),
+            update("placeable_interaction_desc", &[], &[
+                // Collect (items) → back to an empty collector.
+                "[10, \"Collect\", 1517062522, [], [], [], [[108963576, 1, [0, []], [0, 0]]], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, [[1, 1279154519, 0, 0]]]]",
+                // Bait (no items) → baited; Collect = pick the trap up.
+                "[11, \"Bait\", 205135446, [], [], [[1110003, 1, [0, []], 0, 1]], [], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, [[1, 1463003037, 0, 0]]]]",
+                "[12, \"Collect\", 205135446, [], [], [], [[1086852180, 1, [0, []], [0, 0]]], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, []]]",
+                // A growing oak can be chopped already.
+                "[13, \"Chop\", 243750549, [], [], [], [[2061127180, 1, [0, []], [0, 0]]], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, []]]",
+            ]),
+            update("placeable_growth_timer", &[], &["[1, [1, [1795970773781186]], 900, 1]"]),
+        ]);
+        assert!(feed.plants(true).is_empty());
+        let mut list = feed.placeables(true);
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        let got: Vec<(&str, &str, Option<i64>, &Stage, Option<f64>)> =
+            list.iter().map(|p| (p.id.as_str(), p.kind.as_str(), p.tier, &p.stage, p.ends_at)).collect();
+        assert_eq!(
+            got,
+            [
+                ("900", "Lobster Trap", Some(1), &Stage::Growing, Some(1795970773.781186)),
+                ("901", "Sifter", Some(1), &Stage::Ready("Collect".into()), None),
+                ("902", "Lobster Trap", Some(1), &Stage::Needs("Bait".into()), None),
+                ("903", "Oak", Some(1), &Stage::Growing, None),
+                ("904", "Sagi Bird", Some(1), &Stage::Growing, None),
+            ]
+        );
+        assert_eq!(list[0].duration, Some(86400.0));
+        assert_eq!(list[4].category, Category::Animals);
+        // First data: start unknown. A stage change seen live: start = now.
+        assert_eq!(list[3].started_at, None);
+        feed.store.apply(&[update("placeable_state", &["[903, 7, 243750549, 0]"], &["[903, 7, 1765393573, 0]"])]);
+        feed.store.apply(&[
+            update("placeable_desc", &[], &[
+                r#"{"id": 1765393573, "name": "Fertile Mature Oak Tree", "tag": "Plantable Tree", "tier": 1}"#,
+            ]),
+            update("placeable_interaction_desc", &[], &[
+                "[14, \"Chop\", 1765393573, [], [], [], [[2061127180, 1, [0, []], [0, 0]]], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, []]]",
+            ]),
+        ]);
+        let oak = feed.placeables(false).into_iter().find(|p| p.id == "903").unwrap();
+        assert_eq!((oak.kind.as_str(), &oak.stage), ("Oak", &Stage::Ready("Chop".into())));
+        assert!(oak.started_at.is_some());
     }
 
     #[test]
@@ -1085,8 +1283,8 @@ mod tests {
         assert!(wanted.contains("SELECT * FROM interior_network_desc WHERE building_id = 853770752"));
         assert!(feed.dungeons().is_empty());
         feed.store.apply(&[update("building_desc", &[], &[
-            "[1785852446, [], \"Giant Skitch Dungeon\"]",
-            "[853770752, [], \"Abandoned Immortal Outpost\"]",
+            "[1785852446, [[999, 1, 0, 0, 0, 0, 0, 6000, 6000, 0, [], 0, false, 0, 0]], \"Giant Skitch Dungeon\"]",
+            "[853770752, [[999, 2, 0, 0, 0, 0, 0, 6000, 6000, 0, [], 0, false, 0, 0]], \"Abandoned Immortal Outpost\"]",
         ])]);
         feed.store.apply(&[update("interior_network_desc", &[], &["[853770752, [4, {}], 120, 300, [81], false, false]"])]);
         let mut list = feed.dungeons();
@@ -1102,6 +1300,7 @@ mod tests {
                 respawn_at: None,
                 respawn_time: None,
                 players: Some(2),
+                tier: Some(1),
             },
             Dungeon {
                 id: "2".into(),
@@ -1113,6 +1312,7 @@ mod tests {
                 respawn_at: Some(1796045791.814),
                 respawn_time: Some(300.0),
                 players: None,
+                tier: Some(2),
             },
         ]);
         // Cleared (boss beaten): the timestamp is the collapse time first.

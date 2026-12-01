@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::placeables::Category;
 use crate::core::types::Rarity;
 
 /// The original user's character; change it with the character search.
@@ -24,6 +25,17 @@ pub struct Settings {
     /// opens.
     #[serde(default = "default_dungeon_lead")]
     pub dungeon_alert_lead: u32,
+    /// Dungeon tiers not listed and not alerted (new tiers show).
+    #[serde(default)]
+    pub dungeon_hidden_tiers: Vec<i64>,
+    /// Floating window sections (Plants, Crafts, Trees, …) not shown, by
+    /// `Category::key` (user request). A list of what's off, so new
+    /// sections show; unknown keys are ignored.
+    #[serde(default)]
+    pub hidden_sections: Vec<String>,
+    /// Sections whose finished / ready notifications are off.
+    #[serde(default)]
+    pub silent_sections: Vec<String>,
 }
 
 fn default_dungeon_range() -> u32 {
@@ -150,6 +162,9 @@ impl Default for Settings {
             escaped_fish: FishAlerts::default(),
             dungeon_range: default_dungeon_range(),
             dungeon_alert_lead: default_dungeon_lead(),
+            dungeon_hidden_tiers: Vec::new(),
+            hidden_sections: Vec::new(),
+            silent_sections: Vec::new(),
         }
     }
 }
@@ -182,6 +197,29 @@ impl Settings {
         Some(settings)
     }
 
+    /// The floating window shows this section.
+    pub fn shows(&self, section: Category) -> bool {
+        !self.hidden_sections.iter().any(|k| k == section.key())
+    }
+
+    /// This section's finished / ready notifications are on.
+    pub fn notifies(&self, section: Category) -> bool {
+        !self.silent_sections.iter().any(|k| k == section.key())
+    }
+
+    /// Sections the floating windows show, in display order.
+    pub fn shown_sections(&self) -> Vec<Category> {
+        Category::ALL.into_iter().filter(|c| self.shows(*c)).collect()
+    }
+
+    pub fn set_shown(&mut self, section: Category, on: bool) {
+        toggle_key(&mut self.hidden_sections, section, !on);
+    }
+
+    pub fn set_notifies(&mut self, section: Category, on: bool) {
+        toggle_key(&mut self.silent_sections, section, !on);
+    }
+
     pub fn character(&self, user_id: &str) -> Option<&CharacterSettings> {
         self.characters.iter().find(|c| c.user_id == user_id)
     }
@@ -198,6 +236,14 @@ impl Settings {
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(path, json);
         }
+    }
+}
+
+/// Add (`listed`) or remove a section's key.
+fn toggle_key(list: &mut Vec<String>, section: Category, listed: bool) {
+    list.retain(|k| k != section.key());
+    if listed {
+        list.push(section.key().to_string());
     }
 }
 
@@ -220,6 +266,19 @@ mod tests {
         // Nor a dungeon range: the default.
         assert_eq!(s.dungeon_range, crate::core::dungeons::DEFAULT_RANGE);
         assert_eq!(s.dungeon_alert_lead, crate::core::dungeons::DEFAULT_LEAD);
+        // Nor sections: all shown and notifying.
+        assert!(Category::ALL.iter().all(|c| s.shows(*c) && s.notifies(*c)));
+    }
+
+    #[test]
+    fn sections_on_and_off() {
+        let mut s = Settings::parse(br#"{"hidden_sections":["trees","gone"]}"#).unwrap();
+        assert!(!s.shows(Category::Trees) && s.shows(Category::Sifters));
+        s.set_shown(Category::Trees, true);
+        s.set_notifies(Category::Sifters, false);
+        s.set_notifies(Category::Sifters, false);
+        assert!(s.shows(Category::Trees) && !s.notifies(Category::Sifters));
+        assert_eq!(s.silent_sections, ["sifters"]);
     }
 
     #[test]

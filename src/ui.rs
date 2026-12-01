@@ -17,6 +17,7 @@ use crate::core::skill::Skill;
 use crate::core::status::{HealthStatus, food_rgb, stamina_rgb};
 use crate::core::trackers::{Craft, TierSummary};
 use crate::core::dungeons;
+use crate::core::placeables::Category;
 use crate::core::types::{Dungeon, Gather, PlayerSummary};
 use crate::model::{Model, NotificationKind};
 use crate::net::{Command, Outgoing, RelayState};
@@ -198,11 +199,12 @@ impl AppState {
     fn flush(&mut self) {
         let prefs = self.settings.sounds.clone();
         let fish_alerts = self.settings.escaped_fish.clone();
+        let silent: Vec<Category> = Category::ALL.into_iter().filter(|c| !self.settings.notifies(*c)).collect();
         let mut names_changed = false;
         let now = crate::core::types::now();
         self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
         for m in &mut self.characters {
-            m.dungeon_range = self.settings.dungeon_range as f64;
+            m.dungeon_filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
             m.dungeon_lead = self.settings.dungeon_alert_lead as f64;
             for command in m.take_commands() {
                 let _ = self.net.send(command);
@@ -219,6 +221,12 @@ impl AppState {
                         }
                         if !muted {
                             crate::sound::play(Sound::EscapedFish, prefs.volume);
+                        }
+                    }
+                    // Switched per floating window section (main window).
+                    NotificationKind::Section(section) => {
+                        if silent.contains(&section) {
+                            continue;
                         }
                     }
                     // Once for every character near it.
@@ -359,6 +367,31 @@ impl AppState {
         cx.notify();
     }
 
+    /// Show / hide one dungeon tier (main window), in lists and alerts.
+    pub fn toggle_dungeon_tier(&mut self, tier: i64, cx: &mut Context<Self>) {
+        let hidden = &mut self.settings.dungeon_hidden_tiers;
+        match hidden.iter().position(|t| *t == tier) {
+            Some(i) => {
+                hidden.remove(i);
+            }
+            None => {
+                hidden.push(tier);
+                hidden.sort();
+            }
+        }
+        self.settings.save();
+        self.flush();
+        cx.notify();
+    }
+
+    /// Tiers for the filter: every tier among the tracked characters'
+    /// dungeons, plus hidden ones (so they can be shown again).
+    pub fn dungeon_tiers(&self) -> Vec<i64> {
+        let mut tiers: std::collections::BTreeSet<i64> = self.characters.iter().flat_map(|m| m.dungeons.tiers()).collect();
+        tiers.extend(self.settings.dungeon_hidden_tiers.iter().copied());
+        tiers.into_iter().collect()
+    }
+
     /// Seconds before a dungeon respawns to alert (main window); 0 = when
     /// it opens.
     pub fn set_dungeon_alert_lead(&mut self, lead: u32, cx: &mut Context<Self>) {
@@ -407,8 +440,15 @@ fn debug_line(m: &Model) -> String {
     let gather = m.active_gather().map_or("-".to_string(), |g| {
         format!("{} skill {:?} {:?} {:?}/{:?}", g.name, g.skill, g.bar(m.now).map(|b| b.1), g.health, g.max_health)
     });
+    let placeables = Category::ALL
+        .into_iter()
+        .filter_map(|c| {
+            let list = m.placeables.in_category(c);
+            (!list.is_empty()).then(|| format!(" {} [{}]", c.key(), texts(badges::placeables(&list, m.now))))
+        })
+        .collect::<String>();
     format!(
-        "{line} | gather {gather} | badges plants [{}] passive [{}] crafts [{}] dungeons [{}]",
+        "{line} | gather {gather} | badges plants [{}] passive [{}] crafts [{}] dungeons [{}]{placeables}",
         texts(badges::plants(&m.plants.plants, m.now)),
         texts(badges::passive(&m.passive.crafts, m.now)),
         texts(badges::crafts(&m.crafts.sorted(), m.now, m.crafts.active_window)),
@@ -1264,7 +1304,7 @@ impl Panel {
                     None => "Closed".into(),
                 }
             };
-            let mut details = vec![dungeons::distance_string(*distance)];
+            let mut details: Vec<String> = d.tier.map(|t| format!("T{t}")).into_iter().chain(dungeons::distance_string(*distance)).collect();
             if let Some(at) = d.collapses_at.filter(|_| !d.collapsed) {
                 details.push(if at > now { format!("cleared, collapses in {}", duration_string(at - now)) } else { "cleared".into() });
             }

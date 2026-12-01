@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::core::placeables::{self, Placeable};
 use crate::core::trackers::{Craft, PlantTracker, Stage};
 use crate::core::types::{Dungeon, PassiveCraft, Plant};
 
@@ -25,8 +26,8 @@ pub enum BadgeState {
 pub enum Detail {
     /// Fraction done (0–1).
     Percent(f64),
-    /// What the player has to do ("fertilizer", "water").
-    Need(&'static str),
+    /// What the player has to do ("fertilizer", "water", "bait").
+    Need(String),
     /// Unix seconds it ends at (None: unknown), and whether it's estimated.
     EndsAt(Option<f64>, bool),
     /// Finished / waiting text ("Ready to harvest", "Queued").
@@ -85,7 +86,7 @@ impl Badge {
         let mut needs: BTreeMap<&str, usize> = BTreeMap::new();
         for d in &self.details {
             if let Detail::Need(n) = d {
-                *needs.entry(n).or_default() += 1;
+                *needs.entry(n.as_str()).or_default() += 1;
             }
         }
         if self.count == 1 && needs.len() == 1 {
@@ -249,8 +250,8 @@ pub fn plant_kind(name: &str) -> String {
 pub fn plants(plants: &[Plant], now: f64) -> Vec<Badge> {
     group(plants.iter().filter_map(|p| {
         let (state, detail, progress) = match PlantTracker::stage(p)? {
-            Stage::NeedsFertilizer => (BadgeState::Action, Detail::Need("fertilizer"), None),
-            Stage::NeedsWater => (BadgeState::Action, Detail::Need("water"), None),
+            Stage::NeedsFertilizer => (BadgeState::Action, Detail::Need("fertilizer".into()), None),
+            Stage::NeedsWater => (BadgeState::Action, Detail::Need("water".into()), None),
             Stage::Growing => {
                 // Same rule as the tier summary: reported end, else estimate.
                 let end = match (p.reported_end, p.growth_duration, p.started_growing_at) {
@@ -272,6 +273,30 @@ pub fn plants(plants: &[Plant], now: f64) -> Vec<Badge> {
             Stage::Grown => (BadgeState::Finished, Detail::Note("Ready to harvest"), None),
         };
         Some((label(Some(&plant_kind(&p.name)), Some(p.tier), &p.name), state, detail, progress))
+    }))
+}
+
+/// Placeables other than crops (trees, traps, sifters, …): red = the
+/// player has to act (bait, feed, water, …), orange = on a timer, green =
+/// ready, gray = nothing running. Progress like plants: seen start → timer
+/// end, else timer end − catalog duration.
+pub fn placeables(list: &[Placeable], now: f64) -> Vec<Badge> {
+    group(list.iter().map(|p| {
+        let (state, detail, progress) = match &p.stage {
+            placeables::Stage::Needs(verb) => (BadgeState::Action, Detail::Need(placeables::need_text(verb)), None),
+            placeables::Stage::Ready(verb) => (BadgeState::Finished, Detail::Note(placeables::ready_note(verb)), None),
+            placeables::Stage::Idle => (BadgeState::Idle, Detail::Note("Waiting"), None),
+            placeables::Stage::Growing => {
+                let end = p.end();
+                let progress = match (p.started_at, end, p.duration) {
+                    (Some(start), Some((end, _)), _) => elapsed(start, end, now),
+                    (None, Some((end, _)), Some(d)) => elapsed(end - d, end, now),
+                    _ => None,
+                };
+                (BadgeState::Processing, Detail::EndsAt(end.map(|e| e.0), end.is_some_and(|e| e.1)), progress)
+            }
+        };
+        ((p.kind.clone(), p.tier), state, detail, progress)
     }))
 }
 
@@ -317,7 +342,7 @@ pub fn dungeons(list: &[(Dungeon, f64)], now: f64) -> Vec<Badge> {
         } else {
             (BadgeState::Processing, Detail::EndsAt(d.opens_at(), false))
         };
-        ((d.name.clone(), None), state, detail, d.respawn_progress(now))
+        ((d.name.clone(), d.tier), state, detail, d.respawn_progress(now))
     }))
 }
 
@@ -433,6 +458,7 @@ mod tests {
                 respawn_at,
                 respawn_time: Some(300.0),
                 players: None,
+                tier: Some(3),
             };
             (d, 10.0)
         };
@@ -440,14 +466,48 @@ mod tests {
         let b = dungeons(&list, 1000.0);
         // Closed first (orange), then open (green).
         assert_eq!(b.iter().map(|b| (b.text(), b.state)).collect::<Vec<_>>(), [
-            ("Starseeker Armory ×2".to_string(), BadgeState::Processing),
-            ("Starseeker Armory".to_string(), BadgeState::Finished),
+            ("Starseeker Armory T3 ×2".to_string(), BadgeState::Processing),
+            ("Starseeker Armory T3".to_string(), BadgeState::Finished),
         ]);
         // Collapsed: 60s left; cleared: collapses in 20s + 300s respawn.
         assert_eq!(b[0].tooltip(1000.0), "next 1m · all 6m");
         assert_eq!(b[0].progress, vec![0.8]);
         assert!(b[0].ends_soon(1030.0, 30.0));
         assert_eq!(b[1].tooltip(1000.0), "Open");
+    }
+
+    #[test]
+    fn placeable_badges() {
+        use crate::core::placeables::{Category, Stage as P};
+        let item = |id: &str, kind: &str, stage: P, ends_at: Option<f64>| Placeable {
+            id: id.into(),
+            name: kind.into(),
+            kind: kind.into(),
+            tier: Some(1),
+            category: Category::Fishing,
+            stage,
+            ends_at,
+            started_at: None,
+            duration: Some(100.0),
+        };
+        let list = [
+            item("1", "Lobster Trap", P::Needs("Bait".into()), None),
+            item("2", "Lobster Trap", P::Growing, Some(150.0)),
+            item("3", "Lobster Trap", P::Ready("Collect".into()), None),
+            item("4", "Lobster Trap", P::Needs("Bait".into()), None),
+        ];
+        let b = placeables(&list, 100.0);
+        let got: Vec<(String, BadgeState, String)> = b.iter().map(|b| (b.text(), b.state, b.tooltip(100.0))).collect();
+        assert_eq!(
+            got,
+            [
+                ("Lobster Trap T1 ×2".into(), BadgeState::Action, "2 need bait".into()),
+                ("Lobster Trap T1".into(), BadgeState::Processing, "50s left".into()),
+                ("Lobster Trap T1".into(), BadgeState::Finished, "Ready to collect".into()),
+            ]
+        );
+        // Timer end − catalog duration: half done.
+        assert_eq!(b[1].progress, vec![0.5]);
     }
 
     #[test]

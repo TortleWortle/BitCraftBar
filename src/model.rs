@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use crate::core::dungeons::{self, DungeonTracker};
+use crate::core::dungeons::{self, DungeonFilter, DungeonTracker};
+use crate::core::placeables::{self, Category, PlaceableTracker};
 use crate::core::status::{HealthStatus, StatusMonitor};
 use crate::core::trackers::{
     ActivityCheck, Craft, CraftTracker, ExperienceTracker, PassiveCraftTracker, PlantTracker, SatiationTracker,
@@ -55,6 +56,10 @@ pub enum NotificationKind {
     /// A nearby dungeon respawned (dungeon id): its sound plays with it,
     /// and several characters near the same dungeon show it once.
     DungeonRespawned(String),
+    /// Something in a floating window section finished or is ready
+    /// (craft, passive craft, plants, trees, traps, …): shown when that
+    /// section's notifications are on (`Settings::notifies`).
+    Section(Category),
 }
 
 pub struct Model {
@@ -69,6 +74,8 @@ pub struct Model {
     pub crafts: CraftTracker,
     pub plants: PlantTracker,
     pub passive: PassiveCraftTracker,
+    /// Placeables other than crops: trees, animals, traps, sifters, …
+    pub placeables: PlaceableTracker,
     /// Food buffs from the relay; None until the relay delivered them (no
     /// "Food" report then).
     pub food: Option<FoodState>,
@@ -88,9 +95,9 @@ pub struct Model {
     seen_fish: Option<std::collections::HashSet<String>>,
     /// Dungeon entrances (every mirrored region).
     pub dungeons: DungeonTracker,
-    /// "Nearby" for dungeons, small hex tiles; 0 = off. Set by `AppState`
-    /// from the settings.
-    pub dungeon_range: f64,
+    /// Which dungeons are listed and alert (range, hidden tiers). Set by
+    /// `AppState` from the settings.
+    pub dungeon_filter: DungeonFilter,
     /// Alert this many seconds before a dungeon respawns (0 = when it
     /// opens). Set by `AppState` from the settings.
     pub dungeon_lead: f64,
@@ -141,6 +148,7 @@ impl Model {
             crafts: CraftTracker::default(),
             plants: PlantTracker::default(),
             passive: PassiveCraftTracker::default(),
+            placeables: PlaceableTracker::default(),
             food: None,
             buffs: None,
             food_descs: HashMap::new(),
@@ -151,7 +159,7 @@ impl Model {
             escaped_fish: Vec::new(),
             seen_fish: None,
             dungeons: DungeonTracker::default(),
-            dungeon_range: dungeons::DEFAULT_RANGE as f64,
+            dungeon_filter: DungeonFilter::new(dungeons::DEFAULT_RANGE, &[]),
             dungeon_lead: dungeons::DEFAULT_LEAD as f64,
             overworld: None,
             market: Vec::new(),
@@ -278,6 +286,7 @@ impl Model {
             }
             NetEvent::RelayPlants(plants) => self.plants.update(&plants, now),
             NetEvent::RelayPassiveCrafts(crafts) => self.passive.update(crafts, now),
+            NetEvent::RelayPlaceables(list) => self.placeables.update(list, now),
             NetEvent::Relay(state) => self.relay_state = state,
             NetEvent::RelayLoaded => self.relay_loaded = true,
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
@@ -304,6 +313,7 @@ impl Model {
         self.stamina.tick(self.now);
         self.passive.tick(self.now);
         self.plants.tick(self.now);
+        self.placeables.tick(self.now);
         self.check_dungeons_due();
         self.collect_notifications();
         self.update_loading();
@@ -479,13 +489,11 @@ impl Model {
         }
     }
 
-    /// Dungeons within the range setting, nearest first, with their
-    /// distance in tiles. Empty when off or the position is unknown.
+    /// Dungeons the filter wants (range or global, tiers), nearest first,
+    /// with their distance in tiles (infinite when the position is
+    /// unknown: only global lists them then).
     pub fn nearby_dungeons(&self) -> Vec<(Dungeon, f64)> {
-        match self.overworld {
-            Some(from) if self.dungeon_range > 0.0 => self.dungeons.nearby(from, self.dungeon_range),
-            _ => vec![],
-        }
+        self.dungeons.nearby(self.overworld, &self.dungeon_filter)
     }
 
     /// A nearby dungeon respawned (user request): notification (+ sound,
@@ -495,11 +503,13 @@ impl Model {
     /// (`check_dungeons_due`) don't alert again here.
     fn handle_dungeons(&mut self, list: Vec<Dungeon>) {
         let respawned = self.dungeons.update(list);
-        let Some(from) = self.dungeon_alert_origin() else { return };
+        if !self.dungeon_alerts_on() {
+            return;
+        }
         for d in respawned {
-            let distance = d.distance(from);
-            if distance <= self.dungeon_range {
-                let body = format!("{} is open again · {} away", d.name, dungeons::distance_string(distance));
+            let distance = dungeons::distance(&d, self.overworld);
+            if self.dungeon_filter.wants(&d, distance) {
+                let body = format!("{} is open again{}", d.name, away(distance));
                 self.notify_kind("Dungeon respawned", body, NotificationKind::DungeonRespawned(d.id));
             }
         }
@@ -509,19 +519,21 @@ impl Model {
     /// Lead time (user request: alert 5–15s before it opens): nearby
     /// collapsed dungeons whose respawn is that close, once per collapse.
     fn check_dungeons_due(&mut self) {
-        let Some(from) = self.dungeon_alert_origin() else { return };
-        let range = self.dungeon_range;
-        for d in self.dungeons.due(self.now, self.dungeon_lead, |d| d.distance(from) <= range) {
+        if !self.dungeon_alerts_on() {
+            return;
+        }
+        let (from, filter) = (self.overworld, &self.dungeon_filter);
+        for d in self.dungeons.due(self.now, self.dungeon_lead, |d| filter.wants(d, dungeons::distance(d, from))) {
             let left = d.respawn_at.map_or(String::new(), |at| duration_string(at - self.now));
-            let body = format!("{} opens in {left} · {} away", d.name, dungeons::distance_string(d.distance(from)));
+            let body = format!("{} opens in {left}{}", d.name, away(dungeons::distance(&d, from)));
             self.notify_kind("Dungeon respawning", body, NotificationKind::DungeonRespawned(d.id));
         }
     }
 
-    /// Where dungeon alerts measure from; None when they're off (range 0,
-    /// loading, offline, position unknown).
-    fn dungeon_alert_origin(&self) -> Option<(f64, f64)> {
-        (!self.is_loading && !self.is_offline && self.dungeon_range > 0.0).then_some(self.overworld).flatten()
+    /// Dungeon alerts: off while loading or offline, or when the range is
+    /// off (the filter decides the rest).
+    fn dungeon_alerts_on(&self) -> bool {
+        !self.is_loading && !self.is_offline && !self.dungeon_filter.is_off()
     }
 
     /// The resource being gathered died (health 0 or fishing timer 0),
@@ -551,7 +563,8 @@ impl Model {
             self.sounds.push(Sound::CraftFinished);
         }
         for craft in completed {
-            self.notify("Craft finished", format!("{} at {} is done", craft.name, craft.building.as_deref().unwrap_or("station")));
+            let body = format!("{} at {} is done", craft.name, craft.building.as_deref().unwrap_or("station"));
+            self.notify_kind("Craft finished", body, NotificationKind::Section(Category::Crafts));
         }
         let finished = self.passive.take_finished();
         if !finished.is_empty() {
@@ -564,7 +577,7 @@ impl Model {
                 .map(|(k, n)| if n > 1 { format!("{n}× {k}") } else { k })
                 .collect::<Vec<_>>()
                 .join("\n");
-            self.notify("Passive craft finished", body);
+            self.notify_kind("Passive craft finished", body, NotificationKind::Section(Category::Passive));
         }
         // Tiers finishing close together: one notification.
         let mut grown_tiers = self.plants.take_finished();
@@ -572,7 +585,13 @@ impl Model {
             grown_tiers.sort_by_key(|t| t.tier);
             let names = grown_tiers.iter().map(|t| format!("T{}", t.tier)).collect::<Vec<_>>().join(", ");
             let ready: usize = grown_tiers.iter().map(|t| t.grown).sum();
-            self.notify("Plants grown", format!("All {names} plants have finished growing ({ready} ready to harvest)"));
+            let body = format!("All {names} plants have finished growing ({ready} ready to harvest)");
+            self.notify_kind("Plants grown", body, NotificationKind::Section(Category::Plants));
+        }
+        // Trees mature, traps / sifters full, animals hungry, …: one per
+        // category (ready, needs).
+        for (category, title, body) in placeables::notifications(&self.placeables.take_finished()) {
+            self.notify_kind(title, body, NotificationKind::Section(category));
         }
         if self.is_loading {
             self.notifications.clear();
@@ -605,4 +624,9 @@ impl Model {
         }
         std::iter::once(head).filter(|h| !h.is_empty()).chain(issues).collect::<Vec<_>>().join(" · ")
     }
+}
+
+/// " · 20 tiles away" for dungeon alerts; empty when the distance is unknown.
+fn away(distance: f64) -> String {
+    dungeons::distance_string(distance).map_or(String::new(), |d| format!(" · {d} away"))
 }

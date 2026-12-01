@@ -17,10 +17,16 @@ use crate::core::status::Report;
 use crate::core::trackers::{ActivityCheck, Craft, XpDrop};
 use crate::model::Model;
 use crate::core::badges::{self, Badge, TierChip};
+use crate::core::placeables::Category;
 use crate::core::types::{rough_duration_string, short_duration_string};
 use crate::ui::{AppState, PULSE_WITHIN, Theme, Tooltip, badge_wrap, bar, dot, duration_string, status_color};
 
 const WIDTH: f32 = 260.0;
+/// Label column of the bars and badge rows; the main window card's
+/// "Total XP" row lines up with it.
+pub(crate) const LABEL_WIDTH: f32 = 50.0;
+/// Compact layout: section columns per row (user request).
+const COMPACT_COLUMNS: usize = 3;
 /// Compact layout: stamina and the current craft side by side.
 const COMPACT_WIDTH: f32 = 300.0;
 /// Craft bar color (floating window, main window card).
@@ -226,6 +232,7 @@ impl Render for FloatingWindow {
         let name = m.name();
         let overall = if m.is_loading { HealthStatus::Warning } else { m.monitor.overall() };
         let compact = state.settings.character(&self.user_id).is_some_and(|c| c.floating_compact);
+        let shown = state.settings.shown_sections();
 
         let toggle_state = self.state.clone();
         let toggle_id = self.user_id.clone();
@@ -261,7 +268,7 @@ impl Render for FloatingWindow {
             // Buttons only while the mouse is over the card (user wasn't
             // sure where they'd go; this keeps the compact card clean).
             let buttons = self.hovered.then(|| div().flex().items_center().child(toggle).child(close));
-            compact_body(m, overall, name, buttons, theme)
+            compact_body(m, overall, name, buttons, &shown, theme)
         } else {
             let header = div()
                 .flex()
@@ -277,7 +284,7 @@ impl Render for FloatingWindow {
                 .children(market_icon(m, theme))
                 .child(toggle)
                 .child(close);
-            normal_body(m, header, theme)
+            normal_body(m, header, &shown, theme)
         };
 
         let fit_state = self.state.clone();
@@ -349,7 +356,7 @@ impl Render for FloatingWindow {
 }
 
 /// The normal layout: status line, bars, badge rows.
-fn normal_body(m: &Model, header: impl IntoElement, theme: Theme) -> Vec<AnyElement> {
+fn normal_body(m: &Model, header: impl IntoElement, shown: &[Category], theme: Theme) -> Vec<AnyElement> {
     let mut body: Vec<AnyElement> = vec![header.into_any_element()];
     {
         if m.is_loading {
@@ -361,7 +368,7 @@ fn normal_body(m: &Model, header: impl IntoElement, theme: Theme) -> Vec<AnyElem
                 body.push(bars(m, theme).into_any_element());
             }
             body.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
-            body.push(summaries(m, theme).into_any_element());
+            body.push(summaries(m, shown, theme).into_any_element());
         }
     }
     body
@@ -533,7 +540,7 @@ pub(crate) fn bars(m: &Model, theme: Theme) -> impl IntoElement {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().w(px(50.0)).flex_none().text_color(theme.secondary).child(label.to_string()))
+            .child(div().w(px(LABEL_WIDTH)).flex_none().text_color(theme.secondary).child(label.to_string()))
             .child(labeled_bar(fraction, color, text, text_color, theme))
     };
     let fmt = |current: Option<f64>, max: Option<f64>| match current {
@@ -569,10 +576,44 @@ pub(crate) fn bars(m: &Model, theme: Theme) -> impl IntoElement {
         )
 }
 
-/// One row each for plants, passive crafts and crafts: "type + tier"
-/// badges (red = needs action, orange = running, gray = idle, green =
-/// done), plus when the next one finishes.
-pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
+/// A section's badges; None while it's loading (passive crafts). Plants =
+/// crops + rice.
+fn section_badges(m: &Model, section: Category) -> Option<Vec<Badge>> {
+    let now = m.now;
+    Some(match section {
+        Category::Plants => {
+            let mut list = badges::plants(&m.plants.plants, now);
+            list.extend(badges::placeables(&m.placeables.in_category(section), now));
+            // Same order as one `badges::group`: most urgent first.
+            list.sort_by(|a, b| (a.state, &a.kind, a.tier).cmp(&(b.state, &b.kind, b.tier)));
+            list
+        }
+        Category::Crafts => badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window),
+        Category::Passive => {
+            if !m.passive.has_loaded {
+                return None;
+            }
+            badges::passive(&m.passive.crafts, now)
+        }
+        other => badges::placeables(&m.placeables.in_category(other), now),
+    })
+}
+
+/// The sections to show (user request: each can be switched off in the
+/// main window): Plants, Crafts and Passive always (empty: "None" / "–"),
+/// the placeable ones only when the character has any.
+fn visible_sections(m: &Model, shown: &[Category]) -> Vec<(Category, Option<Vec<Badge>>)> {
+    shown
+        .iter()
+        .map(|c| (*c, section_badges(m, *c)))
+        .filter(|(c, list)| c.always_shown() || list.as_ref().is_some_and(|l| !l.is_empty()))
+        .collect()
+}
+
+/// One row per shown section (plants, passive crafts, crafts, trees,
+/// traps, …): "type + tier" badges (red = needs action, orange = running,
+/// gray = idle, green = done), plus when the next one finishes.
+pub(crate) fn summaries(m: &Model, shown: &[Category], theme: Theme) -> impl IntoElement {
     let now = m.now;
     // Label column on the left; with several tiers, the tier headings go
     // in that column under the label (user request: keeps the badges
@@ -580,7 +621,7 @@ pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
     let row = move |label: &'static str, list: Vec<Badge>, note: Option<String>| {
         let label_cell = move |text: String, indent: bool| {
             div()
-                .w(px(50.0))
+                .w(px(LABEL_WIDTH))
                 .flex_none()
                 // Tier headings: left-aligned with the label above.
                 .when(indent, |d| d.text_xs().font_weight(FontWeight::SEMIBOLD))
@@ -662,22 +703,41 @@ pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
         .map(|end| format!("next opens in {}", duration_string(end - now)));
 
     let divider = move || div().h(px(1.0)).w_full().bg(theme.border);
-    let passive = if m.passive.has_loaded { badges::passive(&m.passive.crafts, now) } else { vec![] };
-    div()
+    // Passive before Crafts here (as before the sections were switchable).
+    let mut sections = visible_sections(m, shown);
+    sections.sort_by_key(|(c, _)| match c {
+        Category::Passive => (Category::Crafts, 0),
+        Category::Crafts => (Category::Crafts, 1),
+        other => (*other, 0),
+    });
+    let mut out = div()
         .flex()
         .flex_col()
-        // Plants / Passive / Crafts separated by dividers (8px either side).
-        .gap_2()
-        .child(row("Plants", badges::plants(&m.plants.plants, m.now), plants_note))
-        .child(divider())
-        .child(row(
-            "Passive",
-            passive,
-            if m.passive.has_loaded { passive_note } else { Some("Loading…".into()) },
-        ))
-        .child(divider())
-        .child(row("Crafts", badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window), None))
-        .when(!nearby.is_empty(), |d| d.child(divider()).child(row("Dungeons", badges::dungeons(&nearby, now), dungeon_note)))
+        // Sections separated by dividers (8px either side).
+        .gap_2();
+    let mut first = true;
+    for (section, list) in sections {
+        let next = |verb: &str| {
+            let list = list.as_deref().unwrap_or_default();
+            badges::next_end(list, now)
+                .map(|(end, estimate)| format!("next {verb} in {}{}", if estimate { "~" } else { "" }, duration_string(end - now)))
+        };
+        let note = match section {
+            // Crops: when the first tier is fully grown; else rice.
+            Category::Plants => plants_note.clone().or_else(|| next("grown")),
+            Category::Passive if list.is_none() => Some("Loading…".into()),
+            Category::Passive => passive_note.clone(),
+            Category::Crafts => None,
+            Category::Trees => next("mature"),
+            _ => next("ready"),
+        };
+        if !first {
+            out = out.child(divider());
+        }
+        first = false;
+        out = out.child(row(section.short_label(), list.unwrap_or_default(), note));
+    }
+    out.when(!nearby.is_empty(), |d| d.child(divider()).child(row("Dungeons", badges::dungeons(&nearby, now), dungeon_note)))
 }
 
 // MARK: - Compact layout
@@ -685,7 +745,14 @@ pub(crate) fn summaries(m: &Model, theme: Theme) -> impl IntoElement {
 /// The compact layout (user sketch): header with the last XP drop (skill
 /// icon), health and food icons; stamina and the current work side by
 /// side; tiny per-tier chips for plants, crafts and passive crafts.
-fn compact_body(m: &Model, overall: HealthStatus, name: String, buttons: Option<impl IntoElement>, theme: Theme) -> Vec<AnyElement> {
+fn compact_body(
+    m: &Model,
+    overall: HealthStatus,
+    name: String,
+    buttons: Option<impl IntoElement>,
+    sections: &[Category],
+    theme: Theme,
+) -> Vec<AnyElement> {
     let shown = shown_report(m);
     // Hover on the status dot or the name (user request): every issue (or
     // the activity).
@@ -744,8 +811,7 @@ fn compact_body(m: &Model, overall: HealthStatus, name: String, buttons: Option<
     } else {
         body.push(compact_bars(m, shown, theme).into_any_element());
     }
-    body.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
-    body.push(compact_lists(m, theme).into_any_element());
+    body.extend(compact_lists(m, sections, theme));
     if let Some(dungeons) = compact_dungeons(m, theme) {
         body.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
         body.push(dungeons);
@@ -778,7 +844,10 @@ fn compact_dungeons(m: &Model, theme: Theme) -> Option<AnyElement> {
         };
         // Cleared but not collapsed yet: the respawn hasn't started.
         let text = if d.collapsed { left } else { format!("cleared · {left}") };
-        let mut tip = vec![d.name.clone(), crate::core::dungeons::distance_string(distance)];
+        let mut tip: Vec<String> = std::iter::once(d.name.clone())
+            .chain(d.tier.map(|t| format!("T{t}")))
+            .chain(crate::core::dungeons::distance_string(distance))
+            .collect();
         if let Some(n) = d.players.filter(|n| *n > 0) {
             tip.push(format!("{n} inside"));
         }
@@ -1025,10 +1094,14 @@ fn compact_bars(m: &Model, shown: Option<Report>, theme: Theme) -> impl IntoElem
     div().flex().gap_2().child(stamina).child(work)
 }
 
-/// Plants | Crafts | Passive columns of per-tier chips.
-fn compact_lists(m: &Model, theme: Theme) -> impl IntoElement {
+/// Columns of per-tier chips, one per shown section (Plants | Crafts |
+/// Passive, then Trees, Traps, …), in rows of 3 (user request) with a
+/// divider before the first row and between rows. Empty when nothing is
+/// shown.
+fn compact_lists(m: &Model, shown: &[Category], theme: Theme) -> Vec<AnyElement> {
     let now = m.now;
-    let column = move |id: &'static str, label: &'static str, note: Option<String>, chips: Option<Vec<TierChip>>| {
+    let column = move |section: Category, note: Option<String>, chips: Option<Vec<TierChip>>| {
+        let id = section.chip_id();
         let content = match chips {
             None => div().text_xs().text_color(theme.secondary).child("…").into_any_element(),
             Some(chips) if chips.is_empty() => div().text_xs().text_color(theme.secondary).child("–").into_any_element(),
@@ -1052,30 +1125,43 @@ fn compact_lists(m: &Model, theme: Theme) -> impl IntoElement {
                     .gap_1()
                     .text_xs()
                     .text_color(theme.secondary)
-                    .child(label)
-                    .children(note.map(|n| div().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(n))),
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(section.short_label()))
+                    .children(note.map(|n| div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(n))),
             )
             .child(content)
     };
     let divider = move || div().w(px(1.0)).flex_none().bg(theme.border);
-    let passive = m.passive.has_loaded.then(|| badges::tier_chips(&badges::passive(&m.passive.crafts, now)));
-    let plants = badges::plants(&m.plants.plants, now);
-    // Time until the next plant is grown (user request), one unit: "5m".
-    let plants_note = badges::next_end(&plants, now)
-        .map(|(end, estimate)| format!("{}{}", if estimate { "~" } else { "" }, short_duration_string(end - now)));
-    div()
-        .flex()
-        .gap_2()
-        .child(column("chip-plants", "Plants", plants_note, Some(badges::tier_chips(&plants))))
-        .child(divider())
-        .child(column(
-            "chip-crafts",
-            "Crafts",
-            None,
-            Some(badges::tier_chips(&badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window))),
-        ))
-        .child(divider())
-        .child(column("chip-passive", "Passive", None, passive))
+    let columns: Vec<_> = visible_sections(m, shown)
+        .into_iter()
+        .map(|(section, list)| {
+            // Time until the next one is done (user request for plants),
+            // one unit: "5m". Not for crafts / passive crafts (as before).
+            let note = match section {
+                Category::Crafts | Category::Passive => None,
+                _ => list.as_deref().and_then(|l| badges::next_end(l, now)).map(|(end, estimate)| {
+                    format!("{}{}", if estimate { "~" } else { "" }, short_duration_string(end - now))
+                }),
+            };
+            (section, note, list.map(|l| badges::tier_chips(&l)))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for row in columns.chunks(COMPACT_COLUMNS) {
+        out.push(div().h(px(1.0)).w_full().bg(theme.border).into_any_element());
+        let mut el = div().flex().gap_2();
+        for (i, (section, note, chips)) in row.iter().cloned().enumerate() {
+            if i > 0 {
+                el = el.child(divider());
+            }
+            el = el.child(column(section, note, chips));
+        }
+        // A short last row keeps the columns' widths: empty slots.
+        for _ in row.len()..COMPACT_COLUMNS {
+            el = el.child(div().w(px(1.0)).flex_none()).child(div().flex_1());
+        }
+        out.push(el.into_any_element());
+    }
+    out
 }
 
 /// "T1" in the state's color (badge colors), pulsing like the badges

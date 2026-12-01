@@ -125,11 +125,11 @@ the popup; they moved to the main window.
   window ends and the "Resource depleted" notification fires. Not in the
   tray label.
 - **Nearby dungeons section** (user request; last, only when any are in
-  range): dungeons within the range setting (see Main window) of the
-  character, nearest first (`Model::nearby_dungeons`): name, green
+  range): dungeons the filter wants (range or Global, shown tiers; see
+  Main window), nearest first (`Model::nearby_dungeons`): name, green
   **Open** or orange **opens in 3m** (`Dungeon::opens_at`), an orange bar
-  of the respawn while collapsed, and "20 tiles · cleared, collapses in
-  40s · 1 inside" below. Distance is from the character's last
+  of the respawn while collapsed, and "T1 · 20 tiles · cleared, collapses
+  in 40s · 1 inside" below (no distance when the position is unknown). Distance is from the character's last
   **overworld** position (inside a dungeon / building the position is the
   interior's, so the entrance stays "nearby"). Not in the tray label.
 - **Passive crafts section**: grouped by building + item, with running count,
@@ -147,11 +147,12 @@ the popup; they moved to the main window.
 - **Badges** (`core::badges`, user request; under each section title in
   the popup and in the floating window): one pill per *type + tier* and state,
   with a count, e.g. `Grain T1 ×6`, `Ingot T2`, `Rope T5`. Colors: **red**
-  = action needed (plant needs fertilizer/water), **orange** = processing
+  = action needed (plant needs fertilizer/water, trap needs bait, animal
+  needs food; see Placeables), **orange** = processing
   (growing, passive craft running, craft worked on in the last 30s),
   **gray** = idle (paused craft, queued passive craft), **green** =
   finished (grown, ready to collect, craft complete). Most urgent first.
-  Dungeons (`badges::dungeons`): the dungeon's name, green = open,
+  Dungeons (`badges::dungeons`): the dungeon's name + tier, green = open,
   orange = cleared / collapsed with the time until it's open again
   (pulses near the end; chips' tiny bar = respawn progress).
   Crafts and passive crafts use the crafted item's **tag** + tier (relay
@@ -197,19 +198,27 @@ loading. No notification or sound. Data: relay `closed_listing_state`
 invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
-settings**, the **escaped fish** alert toggles (see Notifications), the
+settings**, the **Sections** table (see Placeables: per section a
+*Show* and a *Notify* checkbox), the **escaped fish** alert toggles (see
+Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
-5,000 small hex tiles; `dungeons::RANGES`, saved as `dungeon_range`;
-user asked for "a good default": 1,000 covers the dungeon you're at plus
-its nearest neighbors, region 14's entrances are ~800–3,000 tiles apart;
-Off hides the list and stops the alerts) and the respawn **alert lead
+5,000 small hex tiles, or **Global**; `dungeons::RANGES`, saved as
+`dungeon_range`, Global = `u32::MAX`; user asked for "a good default":
+1,000 covers the dungeon you're at plus its nearest neighbors, region
+14's entrances are ~800–3,000 tiles apart; Global (user request) = every
+dungeon in every mirrored region, also without a known position; Off
+hides the list and stops the alerts), the dungeon **tier filter** (user
+request; a checkbox per tier seen so far, plus hidden ones so they can
+come back, `AppState::dungeon_tiers`; unchecked tiers are left out of
+every list and alert; saved as `dungeon_hidden_tiers` so new tiers show;
+unknown tier always shows; `DungeonFilter`) and the respawn **alert lead
 time** (When it opens, 5s / **10s** (default) / 15s before;
 `dungeons::LEADS`, saved as `dungeon_alert_lead`; user request: "alert
 5-10 seconds before the dungeon opens"), the *Update available* row and
 Quit.
 **Character card** (300px, wraps; user request): the floating window's
 content (status line with current craft / gather target, stamina /
-health / food bars, plants / passive / crafts badge rows) plus **total
+health / food bars, a badge row per shown section) plus **total
 XP** and **every craft's progress** (name, Paused/Done, percent, bar,
 "building · progress / total"; `ui::craft_rows`, shared with the popup).
 Header: status dot, name, the **money bag** (see Market orders), **Mute** (no sounds for this character;
@@ -261,8 +270,11 @@ the default. Never takes focus. Content:
   user request, instead of a summary line under the bar); hidden
   while offline (user request; stale, and the status line says "Player
   offline");
-- one row each for plants, passive crafts and crafts: **badges** (see
-  below), with "next grown in 5m" / "next done in 4m" underneath; plus a
+- one row per shown section (see Placeables): plants, passive crafts,
+  crafts, then trees, animals, traps, fishing, sifters, surveyors, other
+  (those only while the character has any): **badges** (see below),
+  with "next grown in 5m" / "next done in 4m" / "next mature in 6h 22m"
+  / "next ready in 2h 31m" underneath; plus a
   **Dungeons** row (nearby dungeons' badges, "next opens in 3m") only
   while any are in range (also on the main window card). The compact
   layout has its own Dungeons section (see below).
@@ -295,7 +307,10 @@ its top-left corner):
   percent, blue bar) or the gather target (same rules as the normal
   layout); the status message when there's neither. Offline: just the
   status message ("Player offline").
-- **Plants | Crafts | Passive** columns (vertical dividers) of tiny
+- one **column per shown section** (see Placeables), **3 per row**
+  (user request, `COMPACT_COLUMNS`; vertical dividers inside a row, a
+  horizontal one between rows, a short last row keeps the column widths):
+  Plants | Crafts | Passive, then Trees | Animals | Traps, … Columns of tiny
   **tier chips** (`badges::tier_chips`): one `T1` chip per tier *and*
   state in the badge colors (so a tier with growing and grown plants
   shows an orange and a green `T1`), kinds merged; hover lists them one
@@ -308,11 +323,11 @@ its top-left corner):
   timer end, else timer end − catalog duration (the max of a random
   range, so it may start partly filled), else seen start + duration.
   No bar when nothing has a known progress (done, needs action, queued).
-  Plants' label line also shows the **time until the next plant is
-  grown** (user request), compact: `15s`, `5m`, `1h 15m`, `2h`
+  Plants' (and every placeable section's) label line also shows the
+  **time until the next one is grown / ready** (user request), compact: `15s`, `5m`, `1h 15m`, `2h`
   (`types::short_duration_string`: minutes rounded up, no leading zero;
   `~` = estimate; `badges::next_end`).
-- **Dungeons** (user request): under the Plants | Crafts | Passive
+- **Dungeons** (user request): under the section
   columns, only while any dungeon is in range (`compact_dungeons`). A
   "Dungeons" heading (with "2 open" in green, "+N closed" past the cap),
   then one row per **closed** dungeon, soonest respawn first, at most 3
@@ -347,6 +362,80 @@ configure (e.g. clicking it) reset it (user report, KDE, after switching
 to a game and back). Its `resize` also sends the geometry size in device
 pixels, so with a scale above 1 the frame may still be too big until the
 next configure; that one needs a GPUI fix.
+
+## Placeables
+
+User request: track more than crops: "cages (lobster cages), sifters,
+trees, animals etc.", each category switchable in the floating windows,
+notify when ready, trees only once mature. `src/core/placeables.rs`.
+
+**Sections** (`placeables::Category`, display order): Plants, Crafts,
+Passive (as before), then the placeable categories, by `placeable_desc`
+tag (`Category::from_tag`; found by listing region 14's catalog, 631
+placeables, and its `placeable_group_desc` placement groups):
+
+| Section | Tags | Cycle (from the catalog) |
+|---|---|---|
+| Plants | `Farmed Crop` (crops, `PlantTracker`, unchanged), `Rice Farming` | Rice: young seedling → (timer) healthy or sick → plant (harvest); sick withers unless treated |
+| Trees | `Plantable Tree`, `Planted Tree` (coconut) | Sapling (20 min) → tree (8h) → **mature** (chop). A growing tree can be chopped too, but only mature is "ready" (user request). Coconut: sprouted → sproutling / young tree, which can dry out (water) or get infested (clear out bugs) |
+| Animals | `Tameable Animal` (Sagi Bird, Nubi Goat) | Growing → content (timer) or domesticated (collect); content → hungry / thirsty / sick (feed, water, medicine) |
+| Traps | `Traps`, `Snap Trap` | Unset (bait) → baited (timer) → trapped (collect) |
+| Fishing | `Fishing Trap` (lobster traps), `Fishing Net` | Empty (bait) → baited (24h) → full (collect); nets fill on a 20 min timer |
+| Sifters | `Sift` | Collector (8h) → full (collect) |
+| Surveyors | `Scholar's Surveyor` | Empty (charge) → charged (30 min) → full (collect) |
+| Other | `Leather`, `Bricks`, `Uncharted Tailoring`, `Uncharted Carpentry` | Wet boots → dried; unfinished bricks → smoldering (douse) → finished (chisel); cocoons; shipwreck planks |
+
+Not tracked: things that spawn and despawn by themselves (tree stashes
+and seeds, coconuts, shells, geodes, magnetic rocks, trophy fish, wild
+equous, animal lures; escaped fish have their own alert).
+
+**Stage** (`placeables::classify`, from the catalog, not names; checked
+against every stage of the tracked tags, and live): an interaction that
+turns it into another placeable **without giving items** (Bait, Feed,
+Water, Charge, Treat, Douse, Clear Out Bugs; `on_destroy_outcomes`, no
+`output_item_stacks`) = **needs action** (red), unless its timer leads
+there anyway (a young rice seedling's optional Treat); else a growth
+timer (`placeable_growth_desc`) = **growing** (orange, time left from
+`placeable_growth_timer` like crops); else an interaction that **gives
+items** (Collect, Chop, Harvest) = **ready** (green); else idle (gray).
+Badge name (`placeables::kind`): species for trees ("Oak", "Coconut"),
+animals and animal traps ("Sagi Bird"), else the thing ("Lobster Trap",
+"Fishing Net", "Sifter", "Surveyor", "Rice", "Boots"); tier from
+`placeable_desc` (≤ 0: none). Hover: "2 need bait", "next 4m · all 12m",
+"Ready to chop".
+
+**Shown**: the floating windows (both layouts) and the main window
+cards show every section switched on in *Sections*; Plants, Crafts and
+Passive always (empty: "None" / "–"), the placeable ones only while the
+character has any. Not in the popup or the tray label (not asked for).
+Surveyors are titled **"Schol"** there (`Category::short_label`; user:
+the compact columns are narrow, "it's scholar"); the settings table says
+"Surveyors".
+
+**Ready notification**: when a placeable becomes ready (not in the first
+list), one notification per section, e.g. "Trees mature — Oak T1 ×3,
+Birch T2 ready to chop", "Fishing traps ready — Lobster Trap T1 ×2 ready
+to collect" (`placeables::ready_notifications`). Debounced like passive
+crafts: a section's ready ones wait while another of that section ends
+within 20s (`PASSIVE_BATCH_GAP`), so a bulk is one notification. Once per
+time it becomes ready (collected and ready again alerts again). No sound.
+
+**Needs-action notification** (user request; **animals only**,
+`Category::alerts_needs`): an animal turns hungry, thirsty or sick
+(content animals do after 9–11 min): "Animals need care — Nubi Goat T2 ×2
+need food\nSagi Bird T1 needs medicine". Same rules: not on the first
+list, debounced per section, once per (animal, stage), so hungry →
+thirsty alerts again. Switched with the Animals *Notify* checkbox. Other
+needs (empty trap, uncharged surveyor, sick rice) don't notify; add a
+category to `alerts_needs` to change that.
+
+**Settings** (main window *Sections*): per section *Show* (floating
+windows + cards) and *Notify* (its finished / ready notifications:
+craft finished, passive craft finished, plants grown, the placeable
+ones, animals needing care; `NotificationKind::Section`, filtered in
+`AppState::flush`). Saved
+as lists of what's off (`hidden_sections`, `silent_sections`, by
+`Category::key`) so new sections start on.
 
 ## Status rules
 
@@ -447,8 +536,13 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Resource depleted | User request. The gather target (see Gathering section) dies: **health reaches 0**, or a **fishing spot's timer reaches 0** (`Gather::is_dead`, checked on every update and the 1s tick). Once per resource (`gather_dead_handled`), only while it's still worked on (hit in the last 30s), and **only with stamina above 20%** (`GATHER_ALERT_STAMINA`; below that the player rests anyway and the idle / regen alerts cover it, user request). The went-idle alert in the next 60s is skipped (same news). Sound: see Sounds. |
 | Trade request | User request. Another player starts a trade with the character: a new `trade_session_state` row with the character as acceptor and status `sessionOffered`. "Trade request — <name> wants to trade" (initiator's `player_username_state`, "A player" until known). Once per session; sessions already open in the first list (app start, character added) are silent. Sound: see Sounds. **Unverified live** (no trade happened while building it; the query is accepted). |
 | Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Escaped fish*: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
-| Dungeon respawning / respawned | User request. A dungeon within the range setting (see Main window) is about to reopen. **Lead time** (setting, default 10s): when a collapsed dungeon's respawn time is that close (`DungeonTracker::due`, checked on every update and the 1s tick): "Dungeon respawning — Abandoned Immortal Outpost opens in 10s · 20 tiles away", once per collapse. **When it opens** (lead 0, or when the early window was missed, e.g. the app started too late): it goes from collapsed to open (`DungeonTracker::update`; relay `is_collapsed` true → false, seen live right at its respawn time): "Dungeon respawned — … is open again · 20 tiles away"; skipped when it was already alerted early. Distance at that moment, from the last overworld position; only while online (an offline character's position is where it logged out) and not on the first list. Shown **once** when several characters are near it (`AppState::dungeon_alerts`, 60s). Sound: see Sounds. |
+| Dungeon respawning / respawned | User request. A dungeon within the range setting (see Main window) is about to reopen. **Lead time** (setting, default 10s): when a collapsed dungeon's respawn time is that close (`DungeonTracker::due`, checked on every update and the 1s tick): "Dungeon respawning — Abandoned Immortal Outpost opens in 10s · 20 tiles away", once per collapse. Which dungeons: the same filter as the lists (range or Global, shown tiers). **When it opens** (lead 0, or when the early window was missed, e.g. the app started too late): it goes from collapsed to open (`DungeonTracker::update`; relay `is_collapsed` true → false, seen live right at its respawn time): "Dungeon respawned — … is open again · 20 tiles away"; skipped when it was already alerted early. Distance at that moment, from the last overworld position; only while online (an offline character's position is where it logged out) and not on the first list. Shown **once** when several characters are near it (`AppState::dungeon_alerts`, 60s). Sound: see Sounds. |
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
+| Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
+| Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
+
+Craft finished, passive craft finished, plants grown, placeable ready and
+animals need care can be switched off per section (main window *Sections*, *Notify*).
 
 Connection reports `healthy` when connected (instead of clearing) so a later
 disconnect is a transition and notifies.
@@ -506,7 +600,10 @@ src/platform.rs    Native bits GPUI lacks: tray DPI scale,
                    set window frame, global mouse state, no-activate /
                    topmost, window drag (macOS AppKit / Win32)
 src/core/          No GPUI, no I/O (unit-tested):
-  dungeons.rs      DungeonTracker (respawn detection, nearby + range)
+  placeables.rs    Section categories, placeable stage (catalog rules),
+                   PlaceableTracker (ready / needs-care notifications)
+  dungeons.rs      DungeonTracker (respawn detection) + DungeonFilter
+                   (range / global, hidden tiers)
   status.rs        HealthStatus (healthy < warning < alert) + StatusMonitor
   trackers.rs      Experience/Stamina/Satiation/Craft/Plant/PassiveCraft
                    trackers + ActivityCheck
@@ -786,6 +883,12 @@ game token was rejected: account risk, and the relay has the same data.
   dimension_network_entity_id, player_count] (players inside). Lookup
   per dungeon type: `interior_network_desc WHERE building_id = …` =
   [building_id, dimension_type, trigger_collapse_time, respawn_time, …].
+  **Tier** = `building_desc.functions[0].level` (dungeons have one
+  function, type 999): 1 Giant Skitch Dungeon (28 in 7 regions), 2
+  Abandoned Immortal Outpost (7), 3 Starseeker Armory (7), 7 Araknir Den
+  (3). Inferred from the ordering (not checked against the game's own
+  display); `interior_instance_desc.tier` is 1 for every dungeon room,
+  so it isn't used.
   **Cycle seen live** (Giant Skitch Dungeon): open (timestamp 0) →
   boss beaten: timestamp = collapse time (+60s = trigger_collapse_time),
   still not collapsed → collapsed: timestamp = respawn time (+180s =
@@ -824,7 +927,21 @@ game token was rejected: account risk, and the relay has the same data.
   time_requirement = duration, crafted_item_stacks), `item_desc`,
   `building_state` → `building_desc` (names; second lookup round),
   `placeable_state` (owner, placeable_id) → `placeable_desc` (name, tag,
-  tier).
+  tier), and for owned placeable types `placeable_growth_desc` and
+  `placeable_interaction_desc` (fixed joins).
+- **Placeables** (`Feed::placeables`, all regions merged,
+  `NetEvent::RelayPlaceables`; see Placeables): owned `placeable_state`
+  rows whose tag has a category; stage from `placeable_growth_desc`
+  (`outcomes_v_2`, column 5: option of [[probability, placeable_id,
+  radius_min, radius_max]]; placeable 0 = despawn) and
+  `placeable_interaction_desc` (fixed join on owned types: verb 1,
+  output_item_stacks 6, on_destroy_outcomes 19, same shape); timer end
+  `placeable_growth_timer`. A stage's start is recorded when an entity is
+  seen with a new placeable id live (estimate when its timer row is
+  missing). Verified live (region 14): every growing stage had a timer
+  row; owners are set. Crops (`Feed::plants`) skip tagged placeables:
+  before, a "Growing Sagi Bird" or "Growing Tropical Coconut Tree" would
+  have counted as a growing crop.
 - **Trade offers** (`Feed::trade_offers`, fixed query, all regions,
   merged by id): `trade_session_state WHERE acceptor_entity_id = <player>`
   = [entity_id, status (0 sessionOffered, 1 sessionAccepted,
@@ -863,9 +980,10 @@ game token was rejected: account risk, and the relay has the same data.
   Waterlife → Quick (epic), Fishy Fugitives → Impressive (legendary),
   The … One That Got Away → The X That Got Away (mythic) + a knowledge
   item (rarity default). The placeable's own rarity (1, 2, 4, 5, 6)
-  isn't the reward's, so the reward is looked up: lookups
-  `placeable_interaction_desc WHERE placeable_id = …` (output_item_stacks,
-  column 6) → `item_desc WHERE id = …` (rarity, column 11; enum default,
+  isn't the reward's, so the reward is looked up:
+  `placeable_interaction_desc` (fixed join on owned placeable types, see
+  Placeables; output_item_stacks, column 6) → lookup `item_desc WHERE id
+  = …` (only for escaped fish's interactions) (rarity, column 11; enum default,
   common, uncommon, rare, epic, legendary, mythic). The hub merges all
   regions (`NetEvent::EscapedFish`). Other players' escaped fish are
   theirs (seen live: same region, other owners).
@@ -1009,7 +1127,10 @@ connection. Replaced by the relay (user request).
   `sounds` and `escaped_fish` (per reward rarity: `uncommon` … `mythic`,
   default on), `dungeon_range` (small hex tiles, 0 = off, default 1000),
   `dungeon_alert_lead` (seconds before a respawn, 0 = when it opens,
-  default 10). The
+  default 10), `dungeon_hidden_tiers` (default none), `hidden_sections` /
+  `silent_sections` (floating window sections not shown / not notifying,
+  by key: `plants`, `crafts`, `passive`, `trees`, `animals`, `traps`,
+  `fishing`, `sifters`, `surveyors`, `other`; default none). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old
