@@ -131,10 +131,10 @@ pub fn make_overlay(window: &Window) {
 pub fn make_overlay(_window: &Window) {}
 
 /// Let mouse clicks pass through a window to whatever is under it (the
-/// prospecting arrow over the game), or catch them again (to drag it).
+/// minimap overlay over the game), or catch them again (to drag it).
 /// macOS: `ignoresMouseEvents` (+ no shadow: the window is transparent).
 /// Windows: layered + transparent extended styles (untested). Linux: not
-/// supported (the arrow stays clickable).
+/// supported (the overlay stays clickable).
 #[cfg(target_os = "macos")]
 pub fn set_click_through(window: &Window, on: bool) {
     let Some(ns_window) = ns_window(window) else { return };

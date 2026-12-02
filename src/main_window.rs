@@ -401,52 +401,6 @@ impl MainWindow {
     /// character is prospecting.
     fn prospect_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
         let settings = &state.settings;
-        // Arrow overlay position per character (user request): X / Y
-        // offset from the middle of the main display, 5px per click.
-        let several = settings.characters.len() > 1;
-        let offsets = settings.characters.iter().enumerate().filter(|_| settings.prospect_arrow).map(|(i, c)| {
-            let step = |id: &'static str, label: &'static str, by: Option<(f32, f32)>| {
-                let st = self.state.clone();
-                let user_id = c.user_id.clone();
-                div()
-                    .id((id, i))
-                    .px_1p5()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(theme.hover))
-                    .child(label)
-                    // Deferred: it moves the arrow's window from this one's handler.
-                    .on_click(move |_, _, cx: &mut App| {
-                        let (st, user_id) = (st.clone(), user_id.clone());
-                        cx.defer(move |cx| crate::arrow_window::nudge(&st, &user_id, by, cx));
-                    })
-            };
-            let value = |v: f32| div().w(px(44.0)).flex().justify_center().child(format!("{:+}", v as i64));
-            let (x, y) = c.arrow_offset;
-            let name = c.username.clone().unwrap_or_else(|| c.user_id.clone());
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().w(px(90.0)).flex_none().text_color(theme.secondary).child(if several {
-                    format!("Arrow {name}")
-                } else {
-                    "Arrow offset".into()
-                }))
-                .child(div().w(px(14.0)).child("X"))
-                .child(step("arrow-left", "◀", Some((-ARROW_STEP, 0.0))))
-                .child(value(x))
-                .child(step("arrow-right", "▶", Some((ARROW_STEP, 0.0))))
-                .child(div().w(px(10.0)))
-                .child(div().w(px(14.0)).child("Y"))
-                .child(step("arrow-up", "▲", Some((0.0, -ARROW_STEP))))
-                .child(value(y))
-                .child(step("arrow-down", "▼", Some((0.0, ARROW_STEP))))
-                .child(div().w(px(10.0)))
-                .child(step("arrow-reset", "Reset", None))
-        });
         let toggle = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)| {
             let state = self.state.clone();
             div()
@@ -480,12 +434,10 @@ impl MainWindow {
                     .child(toggle("prospect-turns", "Map turns with the character", settings.prospect_map_turns, |s, v| {
                         s.prospect_map_turns = v
                     }))
-                    .child(toggle("prospect-arrow", "Arrow overlay", settings.prospect_arrow, |s, v| s.prospect_arrow = v))
                     .child(toggle("prospect-minimap", "Minimap overlay", settings.minimap_overlay, |s, v| s.minimap_overlay = v)),
             )
-            .children(offsets)
             .child(div().text_color(theme.secondary).child(
-                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up. The arrow overlay is a big arrow without a window to place over your character (Move in the prospecting window, then Lock: clicks go through it); up means keep walking the way you're going. Its offset is in pixels from the middle of the screen (Y down); dragging it changes it too. The minimap overlay draws the search area over the game's minimap (lock it north up in the game); place it and calibrate its scale from the prospecting window.",
+                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up. The minimap overlay draws the search area over the game's minimap (lock it north up in the game); place it and calibrate its scale from the prospecting window.",
             ))
     }
 
@@ -778,9 +730,6 @@ impl Render for MainWindow {
             .child(div().flex().flex_col().gap_3().p_4().children(body))
     }
 }
-
-/// Arrow overlay offset per click (logical pixels).
-const ARROW_STEP: f32 = 5.0;
 
 /// A 14px checkbox (green when on).
 fn checkbox(on: bool, theme: Theme) -> impl IntoElement {

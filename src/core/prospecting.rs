@@ -64,17 +64,6 @@ pub const STALE_AFTER: f64 = 15.0 * 60.0;
 /// within 10–12 tiles, and the estimate is a few tiles off.
 const HERE_WITHIN: f64 = 6.0;
 
-/// How close the player is to the estimate (the arrow overlay's look).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Nearness {
-    /// Walk on.
-    Far,
-    /// Within the radius a step is found in: a ping should uncover it.
-    Close,
-    /// On top of the estimate.
-    Here,
-}
-
 impl Prospect {
     /// The overlay area; None without the ping position.
     pub fn area(&self) -> Option<Area> {
@@ -136,26 +125,6 @@ impl Prospect {
     pub fn heading_string(&self, from: (f64, f64)) -> Option<String> {
         let (distance, direction) = self.distance_and_direction(from)?;
         Some(if direction.is_empty() { distance } else { format!("{distance} {direction}") })
-    }
-
-    pub fn nearness(&self, from: (f64, f64)) -> Option<Nearness> {
-        let d = dist(from, self.target?);
-        Some(if d < HERE_WITHIN {
-            Nearness::Here
-        } else if d <= FIND_RADIUS {
-            Nearness::Close
-        } else {
-            Nearness::Far
-        })
-    }
-
-    /// Direction to the estimate on screen (radians, 0 = right, π/2 =
-    /// up). `up` = the world direction drawn as up (the arrow overlay: the
-    /// way the character is going); None = north.
-    pub fn screen_angle(&self, from: (f64, f64), up: Option<f64>) -> Option<f64> {
-        let to = self.target?;
-        let world = (to.1 - from.1).atan2(to.0 - from.0);
-        Some(world - up.unwrap_or(std::f64::consts::FRAC_PI_2) + std::f64::consts::FRAC_PI_2)
     }
 
     /// From the current position to the estimate: ("21", "SW") in the
@@ -244,10 +213,6 @@ pub fn estimate(origin: (f64, f64), distance: f64, angles: &[f64]) -> Option<(f6
     Some((origin.0 + distance * angle.cos(), origin.1 + distance * angle.sin()))
 }
 
-fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
-}
-
 /// 8-way direction of (dx east, dz north).
 fn compass(dx: f64, dz: f64) -> &'static str {
     const NAMES: [&str; 8] = ["E", "NE", "N", "NW", "W", "SW", "S", "SE"];
@@ -319,23 +284,6 @@ mod tests {
         assert_eq!((a.near, a.far), (0.0, 8.0));
         assert!((a.angles.0 - 0.9).abs() < 1e-9 && (a.angles.1 - 1.1).abs() < 1e-9);
         assert_eq!(angle_range(&[3.0, -3.0]).map(|(a, b)| (a, (b * 100.0).round() / 100.0)), Some((3.0, 3.28)));
-    }
-
-    #[test]
-    fn arrow_on_screen() {
-        use std::f64::consts::{FRAC_PI_2, PI};
-        let p = Prospect { target: Some((100.0, 0.0)), ..Default::default() };
-        // Target east, north up: points right.
-        assert!(p.screen_angle((0.0, 0.0), None).unwrap().abs() < 1e-9);
-        // Walking east (up = east): straight ahead.
-        assert!((p.screen_angle((0.0, 0.0), Some(0.0)).unwrap() - FRAC_PI_2).abs() < 1e-9);
-        // Walking south: east is to the left.
-        let a = p.screen_angle((0.0, 0.0), Some(-FRAC_PI_2)).unwrap();
-        assert!((a.cos() - PI.cos()).abs() < 1e-9 && a.sin().abs() < 1e-9, "{a}");
-        assert_eq!(p.nearness((0.0, 0.0)), Some(Nearness::Far));
-        assert_eq!(p.nearness((90.0, 0.0)), Some(Nearness::Close));
-        assert_eq!(p.nearness((97.0, 0.0)), Some(Nearness::Here));
-        assert_eq!(Prospect::default().nearness((0.0, 0.0)), None);
     }
 
     #[test]

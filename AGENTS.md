@@ -200,8 +200,8 @@ cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
-(window on/off, map turns with the character, arrow overlay, minimap
-overlay; see Prospecting), the
+(window on/off, map turns with the character, minimap overlay; see
+Prospecting), the
 **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
@@ -538,46 +538,18 @@ to locate"), and the map:
   "north up" / "turns" label in the map's top-right corner or the main
   window checkbox.
 
-**Arrow overlay** (`src/arrow_window.rs`, user request: "just a big
-arrow that points in which direction you should walk … position this
-over my character … the number underneath for how far it is and an
-indication that you are on top of it"). One per character, opened /
-closed with the search like the prospecting window (setting
-`prospect_arrow`, default on; main window *Arrow overlay*). A
-transparent 150×180 window with no background: a thick arrow (dark
-outline, readable on any ground) and the distance in a dark pill under
-it (game units, like everywhere). Purple while far; **green** within the
-11-tile find radius (a ping should uncover the step; `Nearness::Close`);
-on top of the estimate (< 6 tiles, `Nearness::Here`) a **green target
-ring** and "here". "ping to locate" without an estimate.
-- **Click-through** while locked (`platform::set_click_through`: macOS
-  `ignoresMouseEvents`; Windows `WS_EX_LAYERED | WS_EX_TRANSPARENT`,
-  untested; Linux unsupported, it stays clickable), so it never blocks
-  clicks on the game. Opens locked. **Move** (prospecting window's
-  *Arrow* row) unlocks it: a frame and "Drag over your character"; drag
-  it, then **Lock**. Position = **X / Y offset** from the middle of the
-  main display (where the character usually is), saved per character
-  (`arrow_offset`, logical px, Y down; user request: "an offset setting
-  for the arrow for the X and Y"): main window *Prospecting* has ◀ ▶ /
-  ▲ ▼ buttons (5 px per click, `arrow_window::nudge`, moves the open
-  arrow live) and *Reset*; dragging it sets the offset too, so the two
-  never disagree.
-- **Direction is relative to where the character is going** (user
-  request: "base it on the direction the character is going instead of
-  north"): up = the way they last moved (`prospecting::Heading`, same as
-  the map's arrow), so straight up = keep going, tilted = turn that way
-  (`Prospect::screen_angle` with `up` = heading, tested). North up only
-  until the character has moved. Standing still keeps the last walking
-  direction (turning in place doesn't change it; the relay has no
-  facing). A first version pointed north-up with a "Calibrate" button
-  (walk up the screen to set which world direction is up), since the
-  relay doesn't know the camera; replaced by this.
-- Seen working in the user's screenshot (green, "3", while gathering
-  the relic).
+**Arrow overlay: removed** (user: "now that the minimap overlay works
+so well I don't think the arrow is needed anymore"). It was a
+transparent, click-through big arrow placed over the character (X / Y
+offset from the screen's middle, Move / Lock), pointing to the estimate
+relative to the walking direction (first north-up with a "Calibrate"
+button), green within the find radius, a ring when on top, the
+distance under it. Its settings (`prospect_arrow`, `arrow_offset`) are
+ignored if still in `settings.json`.
 
 **Minimap overlay** (`src/minimap_window.rs`, `src/core/minimap.rs`;
 user request: "render the destination area on the minimap
-(clickthrough like the arrow)"). The game's minimap (top right) is a
+(clickthrough like the arrow)", the arrow overlay since removed). The game's minimap (top right) is a
 circle centered on the player; it turns with the camera unless locked
 **north up** in the game, which the user does, so the overlay assumes it
 (the relay has no camera rotation). One transparent, click-through
@@ -590,7 +562,7 @@ off the minimap.
 - **Placement** (user: "positioning it via the prospecting menu would
   be fine"): the prospecting window's *Minimap overlay* row (label line,
   buttons wrapping under it, like the *Arrow* row: on one line they were
-  clipped in the 220 px window): **Move** (a circle
+  clipped in the 220 px window; the arrow had a row there too): **Move** (a circle
   outline + center cross to line up with the player icon; drag it) /
   **Lock**, **− / +** (radius, 2 px). Saved as `minimap_center` (offset
   from the main display's top-right corner) and `minimap_radius`.
@@ -778,7 +750,6 @@ src/main_window.rs Main window: character search, floating toggle, sounds
 src/floating.rs    Floating window (toggle, drag, saved position)
 src/prospect_window.rs  Prospecting window (auto open/close, minimap,
                    arrow controls)
-src/arrow_window.rs  Arrow overlay over the character (click-through)
 src/minimap_window.rs  Search area over the game's minimap (click-through,
                    calibration)
 src/model.rs       One character: routes its network events into trackers;
@@ -1342,12 +1313,11 @@ connection. Replaced by the relay (user request).
   `fishing`, `sifters`, `surveyors`, `other`; default none),
   `prospect_window` (open the prospecting window, default on),
   `prospect_map_turns` (its map turns with the character, default off),
-  `prospect_arrow` (arrow overlay, default on), `minimap_overlay`
+  `minimap_overlay`
   (default on), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
   per character
-  `prospect_origin` (its position) and `arrow_offset` (arrow overlay's
-  X / Y offset from the middle of the main display). The
+  `prospect_origin` (its position). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

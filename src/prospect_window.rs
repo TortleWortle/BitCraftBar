@@ -244,10 +244,6 @@ impl Render for ProspectWindow {
                     .child(header)
                     .child(distance_row)
                     .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
-                    .when(state.settings.prospect_arrow, |d| {
-                        let unlocked = state.arrow_unlocked.contains(&self.user_id);
-                        d.child(arrow_controls(&self.state, &self.user_id, unlocked, theme))
-                    })
                     .when(state.settings.minimap_overlay, |d| {
                         d.child(minimap_controls(
                             &self.state,
@@ -263,35 +259,9 @@ impl Render for ProspectWindow {
 }
 
 /// Top-down map, north up, centered on the player.
-/// The arrow overlay's controls (`crate::arrow_window`): unlock to drag it
-/// over the character / lock (clicks pass through).
-fn arrow_controls(state: &Entity<AppState>, user_id: &str, unlocked: bool, theme: Theme) -> impl IntoElement {
-    let (st, id) = (state.clone(), user_id.to_string());
-    let move_button = div()
-        .id("arrow-move")
-        .px_1p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(theme.border)
-        .cursor_pointer()
-        .hover(move |s| s.bg(theme.hover))
-        .child(if unlocked { "Lock" } else { "Move" })
-        // Don't start a window drag.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .tooltip(crate::floating::tooltip(
-            if unlocked { "Lock the arrow: clicks go through it to the game" } else { "Unlock the arrow to drag it over your character" },
-            theme,
-        ))
-        // Deferred: it updates the arrow's window from this one's handler.
-        .on_click(move |_, _, cx| {
-            let (st, id) = (st.clone(), id.clone());
-            cx.defer(move |cx| crate::arrow_window::set_unlocked(&st, &id, !unlocked, cx));
-        });
-    control_row(div().text_color(theme.secondary).child("Arrow (up = the way you walk)"), vec![move_button.into_any_element()])
-}
-
 /// A label line with its buttons under it, wrapping (user report: on one
-/// line they were clipped in the 220px window).
+/// line the minimap and the old arrow controls were clipped in the 220px
+/// window).
 fn control_row(label: impl IntoElement, buttons: Vec<gpui::AnyElement>) -> impl IntoElement {
     div()
         .flex()

@@ -9,7 +9,6 @@ mod assets;
 mod core;
 mod floating;
 mod prospect_window;
-mod arrow_window;
 mod minimap_window;
 mod main_window;
 mod model;
@@ -143,7 +142,6 @@ fn spawn_loops(
             // Prospecting windows open / close with the search.
             let _ = cx.update(|cx| {
                 prospect_window::sync(&s, cx);
-                arrow_window::sync(&s, cx);
                 minimap_window::sync(&s, cx);
                 minimap_window::check_calibration(&s, cx);
             });
