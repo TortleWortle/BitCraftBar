@@ -97,6 +97,15 @@ pub struct AppState {
     /// Arrow overlays unlocked for moving (clickable); locked ones let
     /// clicks through to the game.
     pub arrow_unlocked: std::collections::HashSet<String>,
+    /// The minimap overlay (`crate::minimap_window`): one, for the first
+    /// character that's prospecting (user id, window).
+    pub minimap_window: Option<(String, crate::minimap_window::Handle)>,
+    /// Unlocked for dragging onto the game's minimap.
+    pub minimap_unlocked: bool,
+    /// Calibration in progress, and how many markers were shown (each
+    /// try puts it somewhere else).
+    pub minimap_calibration: Option<crate::core::minimap::Calibration>,
+    pub minimap_attempt: u32,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -139,6 +148,10 @@ impl AppState {
             prospect_dismissed: HashMap::new(),
             arrow_windows: HashMap::new(),
             arrow_unlocked: Default::default(),
+            minimap_window: None,
+            minimap_unlocked: false,
+            minimap_calibration: None,
+            minimap_attempt: 0,
             picking: false,
             query: String::new(),
             results: Vec::new(),

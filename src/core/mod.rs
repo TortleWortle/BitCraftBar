@@ -2,6 +2,7 @@
 
 pub mod badges;
 pub mod dungeons;
+pub mod minimap;
 pub mod placeables;
 pub mod prospecting;
 pub mod skill;

@@ -247,6 +247,15 @@ impl Render for ProspectWindow {
                     .when(state.settings.prospect_arrow, |d| {
                         let unlocked = state.arrow_unlocked.contains(&self.user_id);
                         d.child(arrow_controls(&self.state, &self.user_id, unlocked, theme))
+                    })
+                    .when(state.settings.minimap_overlay, |d| {
+                        d.child(minimap_controls(
+                            &self.state,
+                            state.minimap_unlocked,
+                            state.minimap_calibration.is_some(),
+                            state.settings.minimap_scale.is_some(),
+                            theme,
+                        ))
                     }),
             )
             .into_any_element()
@@ -278,13 +287,85 @@ fn arrow_controls(state: &Entity<AppState>, user_id: &str, unlocked: bool, theme
             let (st, id) = (st.clone(), id.clone());
             cx.defer(move |cx| crate::arrow_window::set_unlocked(&st, &id, !unlocked, cx));
         });
+    control_row(div().text_color(theme.secondary).child("Arrow (up = the way you walk)"), vec![move_button.into_any_element()])
+}
+
+/// A label line with its buttons under it, wrapping (user report: on one
+/// line they were clipped in the 220px window).
+fn control_row(label: impl IntoElement, buttons: Vec<gpui::AnyElement>) -> impl IntoElement {
     div()
         .flex()
-        .items_center()
-        .gap_1()
+        .flex_col()
+        .gap_0p5()
+        .pt_1()
         .text_size(px(11.0))
-        .child(div().flex_1().text_color(theme.secondary).child("Arrow (up = the way you walk)"))
-        .child(move_button)
+        .child(label)
+        .child(div().flex().flex_wrap().gap_1().children(buttons))
+}
+
+/// The minimap overlay's controls (`crate::minimap_window`; user: placing
+/// it from here is fine): unlock to drag it onto the game's minimap /
+/// lock, its size, and the scale calibration (click the shown circle on
+/// the minimap and walk there; redo after zooming).
+fn minimap_controls(
+    state: &Entity<AppState>,
+    unlocked: bool,
+    calibrating: bool,
+    calibrated: bool,
+    theme: Theme,
+) -> impl IntoElement {
+    let button = |id: &'static str, text: &'static str, tip: &'static str, action: Box<dyn Fn(&Entity<AppState>, &mut App)>| {
+        let st = state.clone();
+        let action: std::rc::Rc<dyn Fn(&Entity<AppState>, &mut App)> = action.into();
+        div()
+            .id(id)
+            .px_1p5()
+            .rounded_sm()
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.hover))
+            .child(text)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tooltip(crate::floating::tooltip(tip, theme))
+            // Deferred: these update the overlay's window from this one's
+            // handler.
+            .on_click(move |_, _, cx| {
+                let (st, action) = (st.clone(), action.clone());
+                cx.defer(move |cx| action(&st, cx));
+            })
+    };
+    let step = crate::minimap_window::RADIUS_STEP;
+    let label = div()
+        .text_color(if calibrated || calibrating { theme.secondary } else { rgb(0xff9f0a) })
+        .child(if calibrated || calibrating { "Minimap overlay" } else { "Minimap overlay: needs calibrating" });
+    let mut buttons = vec![
+        button(
+            "minimap-move",
+            if unlocked { "Lock" } else { "Move" },
+            if unlocked { "Lock the overlay: clicks go through it to the game" } else { "Unlock the overlay to drag it onto the game's minimap" },
+            Box::new(move |st, cx| crate::minimap_window::set_unlocked(st, !unlocked, cx)),
+        )
+        .into_any_element(),
+        button("minimap-smaller", "−", "Smaller circle", Box::new(move |st, cx| crate::minimap_window::resize(st, -step, cx)))
+            .into_any_element(),
+        button("minimap-bigger", "+", "Bigger circle", Box::new(move |st, cx| crate::minimap_window::resize(st, step, cx)))
+            .into_any_element(),
+        button(
+            "minimap-calibrate",
+            if calibrating { "Other spot" } else { "Calibrate" },
+            "Shows a circle on the minimap: click it, let your character walk there, and the overlay learns the minimap's scale (redo after zooming)",
+            Box::new(|st, cx| crate::minimap_window::calibrate(st, true, cx)),
+        )
+        .into_any_element(),
+    ];
+    if calibrating {
+        buttons.push(
+            button("minimap-cancel", "Cancel", "Stop calibrating", Box::new(|st, cx| crate::minimap_window::calibrate(st, false, cx)))
+                .into_any_element(),
+        );
+    }
+    control_row(label, buttons)
 }
 
 /// `turns` (user request, setting): the map turns so the direction the
@@ -386,28 +467,23 @@ fn minimap(
         .when(earlier, |d| d.child(div().absolute().bottom_1().right_1p5().child(label("earlier ping".into()))))
 }
 
-/// How far (small tiles) from the center the map has to show: the
-/// estimate with its find radius, the area's corners, the ping.
+/// How far (small tiles) from the center (the player) the map shows.
+/// With an estimate: just the estimate and its find radius, so it zooms
+/// in steadily while walking there (user report: it didn't, since the
+/// area's far corners, the ping and the last step found were fitted too
+/// and stay behind; they may now go past the edge). Without one: the
+/// ping and the last step found (the route so far).
 fn view_radius(p: &Prospect, center: (f64, f64)) -> f64 {
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    if let Some(a) = p.area() {
-        points.push(a.origin);
-        let (a0, a1) = a.angles;
-        for angle in [a0, (a0 + a1) / 2.0, a1] {
-            for r in [a.near, a.far] {
-                points.push((a.origin.0 + r * angle.cos(), a.origin.1 + r * angle.sin()));
-            }
-        }
-    }
-    // The last step found: where this leg of the route starts (and the
-    // only thing to show before a ping is placed).
-    points.extend(p.found.last().copied());
-    let mut furthest = p.target.map_or(0.0, |t| dist(center, t) + FIND_RADIUS);
-    for q in points {
-        furthest = furthest.max(dist(center, q));
-    }
-    (furthest * 1.05).max(MIN_VIEW)
+    let furthest = match p.target {
+        Some(t) => dist(center, t) + FIND_RADIUS,
+        None => p.origin.into_iter().chain(p.found.last().copied()).map(|q| dist(center, q)).fold(0.0, f64::max),
+    };
+    (furthest * VIEW_MARGIN).max(MIN_VIEW)
 }
+
+/// Room around what's fitted (the find radius ring doesn't touch the
+/// edge).
+const VIEW_MARGIN: f64 = 1.15;
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
@@ -537,7 +613,7 @@ fn screen_offset((x, z): (f64, f64), center: (f64, f64), scale: f64, rotation: O
 
 /// The area's outline (small tiles): the far arc, then the near arc back
 /// (or the ping when it starts there).
-fn area_polygon(a: &Area) -> Vec<(f64, f64)> {
+pub(crate) fn area_polygon(a: &Area) -> Vec<(f64, f64)> {
     const STEPS: usize = 16;
     let (a0, a1) = a.angles;
     let arc = |r: f64| -> Vec<(f64, f64)> {
@@ -570,11 +646,17 @@ mod tests {
             target: Some((59.4, 6.0)),
             ..Default::default()
         };
-        // Standing at the ping: the far edge (65) is the furthest.
+        // Standing at the ping: the estimate + its find radius.
         let r = view_radius(&p, (0.0, 0.0));
-        assert!(r >= 65.0 + 0.0 && r < 80.0, "{r}");
-        // Next to the estimate: the ping (60 back) sets it.
-        assert!(view_radius(&p, (59.0, 6.0)) >= 60.0);
+        assert!((r - (59.7 + FIND_RADIUS) * VIEW_MARGIN).abs() < 0.5, "{r}");
+        // Zooms in steadily while walking there (the ping and the area
+        // behind don't hold it out), down to the minimum on top of it.
+        let halfway = view_radius(&p, (30.0, 3.0));
+        assert!(halfway < r * 0.65, "{halfway} vs {r}");
+        assert_eq!(view_radius(&p, (59.0, 6.0)), MIN_VIEW);
+        // No estimate: the route (last step found) and the ping.
+        let route = Prospect { found: vec![(40.0, 0.0)], ..Default::default() };
+        assert!((view_radius(&route, (0.0, 0.0)) - 40.0 * VIEW_MARGIN).abs() < 1e-9);
         // Nothing known: the minimum.
         assert_eq!(view_radius(&Prospect::default(), (0.0, 0.0)), MIN_VIEW);
         // Scale bar fits in 40% of the map.

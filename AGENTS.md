@@ -200,8 +200,8 @@ cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
-(window on/off, map turns with the character, arrow overlay; see
-Prospecting), the
+(window on/off, map turns with the character, arrow overlay, minimap
+overlay; see Prospecting), the
 **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
@@ -506,10 +506,14 @@ on the 1s tick). ✕ hides it for the rest of that search
 name (character name first when several are tracked), "step 1/11", the
 distance + direction big ("21 SW"), the estimate's coordinates (or "Ping
 to locate"), and the map:
-- **North up, centered on the player**, zoomed to fit the area, the
-  estimate and the **last step found** (so the route shows even without
-  a placed ping; at least 15 tiles around; `view_radius`), scale bar in
-  game units, "N" at the top.
+- **North up, centered on the player**, zoomed to fit **the estimate
+  and its find radius only** (`view_radius`, 15% margin, at least 15
+  tiles around), so it zooms in steadily while walking there; the band,
+  the ping and the route may go past the edge. (User report: it "doesn't
+  consistently zoom in when nearing the area": the band's far corners,
+  the ping and the last step found were fitted too, and they stay
+  behind the player.) Without an estimate: the ping and the **last step
+  found** (the route so far). Scale bar in game units, "N" at the top.
 - **Area** (`Prospect::area`): the band `distance ± 5` tiles from the
   ping (`DISTANCE_SLACK`, from the live check) within the pointer's angle
   range (single-angle searches ±0.1 rad), purple; the ping as a ring.
@@ -551,9 +555,13 @@ ring** and "here". "ping to locate" without an estimate.
   untested; Linux unsupported, it stays clickable), so it never blocks
   clicks on the game. Opens locked. **Move** (prospecting window's
   *Arrow* row) unlocks it: a frame and "Drag over your character"; drag
-  it, then **Lock**. Position saved per character (`arrow_origin`);
-  default: centered on the main display (where the character usually
-  is).
+  it, then **Lock**. Position = **X / Y offset** from the middle of the
+  main display (where the character usually is), saved per character
+  (`arrow_offset`, logical px, Y down; user request: "an offset setting
+  for the arrow for the X and Y"): main window *Prospecting* has ◀ ▶ /
+  ▲ ▼ buttons (5 px per click, `arrow_window::nudge`, moves the open
+  arrow live) and *Reset*; dragging it sets the offset too, so the two
+  never disagree.
 - **Direction is relative to where the character is going** (user
   request: "base it on the direction the character is going instead of
   north"): up = the way they last moved (`prospecting::Heading`, same as
@@ -564,7 +572,52 @@ ring** and "here". "ping to locate" without an estimate.
   facing). A first version pointed north-up with a "Calibrate" button
   (walk up the screen to set which world direction is up), since the
   relay doesn't know the camera; replaced by this.
-- Not seen on screen yet (built and unit-tested only).
+- Seen working in the user's screenshot (green, "3", while gathering
+  the relic).
+
+**Minimap overlay** (`src/minimap_window.rs`, `src/core/minimap.rs`;
+user request: "render the destination area on the minimap
+(clickthrough like the arrow)"). The game's minimap (top right) is a
+circle centered on the player; it turns with the camera unless locked
+**north up** in the game, which the user does, so the overlay assumes it
+(the relay has no camera rotation). One transparent, click-through
+window over that circle, for the first character that's prospecting
+(setting `minimap_overlay`, default on; main window *Minimap overlay*):
+the band (clipped to the circle, `minimap::clip_to_circle`), the find
+radius ring and the estimate's dot, a dashed line from the player, the
+steps found, and a purple **pointer on the rim** when the estimate is
+off the minimap.
+- **Placement** (user: "positioning it via the prospecting menu would
+  be fine"): the prospecting window's *Minimap overlay* row (label line,
+  buttons wrapping under it, like the *Arrow* row: on one line they were
+  clipped in the 220 px window): **Move** (a circle
+  outline + center cross to line up with the player icon; drag it) /
+  **Lock**, **− / +** (radius, 2 px). Saved as `minimap_center` (offset
+  from the main display's top-right corner) and `minimap_radius`.
+  Default from the user's screenshot (2000×1334: center 205 px from the
+  right, 207 from the top, radius 147), scaled by screen height. Main
+  display only.
+- **Scale** (pixels per small tile) depends on the minimap's zoom
+  (buttons **or scroll**, which the app can't see; detecting the + / −
+  buttons was dropped for that, user: recalibrating after zooming is
+  fine). **Calibrate** (user's flow): the overlay shows a circle on the
+  minimap (55% out, a quarter turn further per try: **Other spot**,
+  in case it isn't walkable; **Cancel**); the user clicks it, the click
+  goes through to the game, which walks there; the app sees the press
+  (`platform::pressed_mouse_location`, polled every 25 ms only while a
+  marker waits, `main::watch_minimap_clicks`; within 16 px of the
+  marker) and remembers where the player was; once they've stood still
+  3 s (`ARRIVED_AFTER`; position updates come ~1/s while walking), scale
+  = click distance (px) / distance walked (`minimap::progress` /
+  `measure`, tested). Rejected (marker shown again, "Didn't match") when
+  the walk went > 0.3 rad off the click's direction, was under 8 tiles,
+  or didn't happen within 2 min. The relay's movement **destination is
+  only the next step** (~3.3 tiles ahead, never more than 3.8 in ~100
+  updates, checked live), so it can't show the clicked spot; the stop
+  can. Saved as `minimap_scale`. Until calibrated the overlay only says
+  "Calibrate in the prospecting window" and the row's label is orange.
+- macOS / Windows only for the click (Linux has no global mouse query,
+  so calibration doesn't work there). Not seen on screen yet.
 - Not seen on screen yet (only built and unit-tested).
 
 ## Status rules
@@ -726,6 +779,8 @@ src/floating.rs    Floating window (toggle, drag, saved position)
 src/prospect_window.rs  Prospecting window (auto open/close, minimap,
                    arrow controls)
 src/arrow_window.rs  Arrow overlay over the character (click-through)
+src/minimap_window.rs  Search area over the game's minimap (click-through,
+                   calibration)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; notifications; label text
@@ -736,6 +791,7 @@ src/platform.rs    Native bits GPUI lacks: tray DPI scale,
 src/core/          No GPUI, no I/O (unit-tested):
   placeables.rs    Section categories, placeable stage (catalog rules),
                    PlaceableTracker (ready / needs-care notifications)
+  minimap.rs       Minimap overlay: scale calibration, clip to circle
   prospecting.rs   Next prospecting step estimate, search area,
                    movement heading, game coordinates
   dungeons.rs      DungeonTracker (respawn detection) + DungeonFilter
@@ -1286,8 +1342,12 @@ connection. Replaced by the relay (user request).
   `fishing`, `sifters`, `surveyors`, `other`; default none),
   `prospect_window` (open the prospecting window, default on),
   `prospect_map_turns` (its map turns with the character, default off),
-  `prospect_arrow` (arrow overlay, default on), per character
-  `prospect_origin` / `arrow_origin` (positions). The
+  `prospect_arrow` (arrow overlay, default on), `minimap_overlay`
+  (default on), `minimap_center` / `minimap_radius` (the game minimap's
+  place; absent = estimated), `minimap_scale` (px per tile, calibrated),
+  per character
+  `prospect_origin` (its position) and `arrow_offset` (arrow overlay's
+  X / Y offset from the middle of the main display). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

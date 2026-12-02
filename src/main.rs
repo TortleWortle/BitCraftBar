@@ -10,6 +10,7 @@ mod core;
 mod floating;
 mod prospect_window;
 mod arrow_window;
+mod minimap_window;
 mod main_window;
 mod model;
 mod net;
@@ -143,10 +144,14 @@ fn spawn_loops(
             let _ = cx.update(|cx| {
                 prospect_window::sync(&s, cx);
                 arrow_window::sync(&s, cx);
+                minimap_window::sync(&s, cx);
+                minimap_window::check_calibration(&s, cx);
             });
         }
     })
     .detach();
+
+    watch_minimap_clicks(state.clone(), cx);
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Ok(anchor) = click_rx.recv().await {
@@ -215,6 +220,33 @@ const INITIAL_HEIGHT: f32 = 420.0;
 /// go to an app that's already active), so poll the mouse buttons while
 /// it's open and close it on a press outside it. A press on the tray icon
 /// closes it here too; the click that follows is then ignored (400ms).
+/// Minimap calibration: watch mouse presses anywhere on screen (the
+/// overlay is click-through, the click goes to the game) while a marker
+/// is waiting to be clicked; idle otherwise.
+fn watch_minimap_clicks(state: Entity<AppState>, cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut was_down = true;
+        loop {
+            cx.background_executor().timer(Duration::from_millis(25)).await;
+            let Ok(waiting) = cx.update(|cx| {
+                state.read(cx).minimap_calibration.as_ref().is_some_and(|c| c.click.is_none())
+            }) else {
+                break;
+            };
+            if !waiting {
+                was_down = true;
+                continue;
+            }
+            let pressed = platform::pressed_mouse_location();
+            if let (Some(at), false) = (pressed, was_down) {
+                let _ = cx.update(|cx| minimap_window::mouse_pressed(&state, at, cx));
+            }
+            was_down = pressed.is_some();
+        }
+    })
+    .detach();
+}
+
 fn watch_outside_clicks(state: Entity<AppState>, handle: gpui::WindowHandle<Panel>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut was_down = true;

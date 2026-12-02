@@ -48,6 +48,21 @@ pub struct Settings {
     /// on).
     #[serde(default = "yes")]
     pub prospect_arrow: bool,
+    /// Draw the search area over the game's minimap while prospecting
+    /// (user request; default on, needs a calibration first).
+    #[serde(default = "yes")]
+    pub minimap_overlay: bool,
+    /// The game minimap's center, as an offset from the main display's
+    /// top-right corner (logical px, x right, y down), and its radius;
+    /// None = estimated from the screen height (user's screenshot).
+    #[serde(default)]
+    pub minimap_center: Option<(f32, f32)>,
+    #[serde(default)]
+    pub minimap_radius: Option<f32>,
+    /// Pixels per small tile at the minimap's current zoom (calibrated;
+    /// redo after zooming).
+    #[serde(default)]
+    pub minimap_scale: Option<f64>,
 }
 
 fn yes() -> bool {
@@ -86,10 +101,11 @@ pub struct CharacterSettings {
     /// coordinates), kept when the user moves it.
     #[serde(default)]
     pub prospect_origin: Option<(f32, f32)>,
-    /// Its arrow overlay's position (top-left, logical screen
-    /// coordinates; placed over the character by the user).
+    /// Its arrow overlay's offset from the middle of the main display
+    /// (logical pixels, x right, y down; user request: X / Y setting,
+    /// also changed by dragging it).
     #[serde(default)]
-    pub arrow_origin: Option<(f32, f32)>,
+    pub arrow_offset: (f32, f32),
 }
 
 /// The single-character format (before multiple characters): read once
@@ -192,6 +208,10 @@ impl Default for Settings {
             prospect_window: true,
             prospect_map_turns: false,
             prospect_arrow: true,
+            minimap_overlay: true,
+            minimap_center: None,
+            minimap_radius: None,
+            minimap_scale: None,
         }
     }
 }
@@ -219,7 +239,7 @@ impl Settings {
                     floating_origin: legacy.floating_origin,
                     floating_compact: false,
                     prospect_origin: None,
-                    arrow_origin: None,
+                    arrow_offset: (0.0, 0.0),
                 });
             }
         }

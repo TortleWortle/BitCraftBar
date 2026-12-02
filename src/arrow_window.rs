@@ -78,20 +78,54 @@ pub fn set_unlocked(state: &Entity<AppState>, user_id: &str, unlocked: bool, cx:
     }
 }
 
+/// Where the window goes with no offset: the arrow's middle on the middle
+/// of the main display, roughly where the character is.
+fn base_origin(cx: &App) -> Point<Pixels> {
+    match cx.primary_display().map(|d| d.bounds()) {
+        Some(screen) => {
+            let c = screen.center();
+            point(c.x - px(WIDTH / 2.0), c.y - px(ARROW_AREA / 2.0))
+        }
+        None => point(px(400.0), px(300.0)),
+    }
+}
+
+fn offset(state: &Entity<AppState>, user_id: &str, cx: &App) -> (f32, f32) {
+    state.read(cx).settings.character(user_id).map_or((0.0, 0.0), |c| c.arrow_offset)
+}
+
+fn origin_for(offset: (f32, f32), cx: &App) -> Point<Pixels> {
+    let base = base_origin(cx);
+    point(base.x + px(offset.0), base.y + px(offset.1))
+}
+
+/// Move a character's arrow by (dx, dy) pixels (main window X / Y
+/// buttons; `None` = back to the middle). Saved, and applied to the open
+/// window.
+pub fn nudge(state: &Entity<AppState>, user_id: &str, by: Option<(f32, f32)>, cx: &mut App) {
+    let offset = state.update(cx, |s, cx| {
+        let c = s.settings.character_mut(user_id)?;
+        c.arrow_offset = match by {
+            Some((dx, dy)) => (c.arrow_offset.0 + dx, c.arrow_offset.1 + dy),
+            None => (0.0, 0.0),
+        };
+        let offset = c.arrow_offset;
+        s.settings.save();
+        cx.notify();
+        Some(offset)
+    });
+    let Some(offset) = offset else { return };
+    let origin = origin_for(offset, cx);
+    if let Some(handle) = state.read(cx).arrow_windows.get(user_id).copied() {
+        let _ = handle.update(cx, |_, window, cx| {
+            let frame = Bounds { origin, size: window.bounds().size };
+            crate::platform::set_window_frame(window, frame, cx);
+        });
+    }
+}
+
 fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
-    let saved = state.read(cx).settings.character(user_id).and_then(|c| c.arrow_origin);
-    let origin = match saved {
-        Some((x, y)) if cx.displays().iter().any(|d| d.bounds().contains(&point(px(x), px(y)))) => point(px(x), px(y)),
-        // Default: the arrow's middle on the middle of the main display,
-        // roughly where the character is.
-        _ => match cx.primary_display().map(|d| d.bounds()) {
-            Some(screen) => {
-                let c = screen.center();
-                point(c.x - px(WIDTH / 2.0), c.y - px(ARROW_AREA / 2.0))
-            }
-            None => point(px(400.0), px(300.0)),
-        },
-    };
+    let origin = origin_for(offset(state, user_id, cx), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds {
             origin,
@@ -134,12 +168,13 @@ impl ArrowWindow {
     fn new(state: Entity<AppState>, user_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            // Remember where the user placed it (debounced).
+            // Dragged: the new spot becomes the offset (debounced).
             cx.observe_window_bounds(window, |this, window, cx| {
                 let origin = window.bounds().origin;
-                let origin = (f32::from(origin.x), f32::from(origin.y));
-                let saved = this.state.read(cx).settings.character(&this.user_id).and_then(|c| c.arrow_origin);
-                if saved == Some(origin) {
+                let base = base_origin(cx);
+                let moved = (f32::from(origin.x - base.x).round(), f32::from(origin.y - base.y).round());
+                let saved = offset(&this.state, &this.user_id, cx);
+                if (moved.0 - saved.0).abs() < 1.0 && (moved.1 - saved.1).abs() < 1.0 {
                     return;
                 }
                 let state = this.state.clone();
@@ -148,7 +183,7 @@ impl ArrowWindow {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                     let _ = state.update(cx, |s, _| {
                         if let Some(c) = s.settings.character_mut(&user_id) {
-                            c.arrow_origin = Some(origin);
+                            c.arrow_offset = moved;
                             s.settings.save();
                         }
                     });
