@@ -515,7 +515,8 @@ min, online; unlike the floating window's row it doesn't care about
 gathering in between) and closes when that ends (`prospect_window::sync`,
 on the 1s tick). ✕ hides it for the rest of that search
 (`AppState::prospect_dismissed`, by trail id). Setting: main window
-*Prospecting* checkbox (`prospect_window`, default on). Content: search
+*Prospecting* checkbox (`prospect_window`, default **off**, user
+request, like every prospecting helper). Content: search
 name (character name first when several are tracked), "step 1/11", the
 distance + direction big ("21 SW"), the estimate's coordinates (or "Ping
 to locate"), and the map:
@@ -567,7 +568,7 @@ circle centered on the player; it turns with the camera unless locked
 **north up** in the game, which the user does, so the overlay assumes it
 (the relay has no camera rotation). One transparent, click-through
 window over that circle, for the first character that's prospecting
-(setting `minimap_overlay`, default on; main window *Minimap overlay*):
+(setting `minimap_overlay`, default **off**; main window *Minimap overlay*):
 the band (clipped to the circle, `minimap::clip_to_circle`), the find
 radius ring and the estimate's dot, a dashed line from the player, the
 steps found, and a purple **pointer on the rim** when the estimate is
@@ -1328,10 +1329,10 @@ connection. Replaced by the relay (user request).
   `silent_sections` (floating window sections not shown / not notifying,
   by key: `plants`, `crafts`, `passive`, `trees`, `animals`, `traps`,
   `fishing`, `sifters`, `surveyors`, `other`; default none),
-  `prospect_window` (open the prospecting window, default on),
+  `prospect_window` (open the prospecting window, default off),
   `prospect_map_turns` (its map turns with the character, default off),
   `minimap_overlay`
-  (default on), `minimap_center` / `minimap_radius` (the game minimap's
+  (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
   per character
   `prospect_origin` (its position). The

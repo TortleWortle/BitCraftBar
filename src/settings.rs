@@ -37,16 +37,16 @@ pub struct Settings {
     #[serde(default)]
     pub silent_sections: Vec<String>,
     /// Open the prospecting window while a character is prospecting
-    /// (user request; default on).
-    #[serde(default = "yes")]
+    /// (user request; default off, like the other prospecting helpers).
+    #[serde(default)]
     pub prospect_window: bool,
     /// The prospecting map turns with the character (heading up) instead
     /// of north up (user request; default off).
     #[serde(default)]
     pub prospect_map_turns: bool,
     /// Draw the search area over the game's minimap while prospecting
-    /// (user request; default on, needs a calibration first).
-    #[serde(default = "yes")]
+    /// (user request; default off, needs a calibration first).
+    #[serde(default)]
     pub minimap_overlay: bool,
     /// The game minimap's center, as an offset from the main display's
     /// top-right corner (logical px, x right, y down), and its radius;
@@ -59,10 +59,6 @@ pub struct Settings {
     /// redo after zooming).
     #[serde(default)]
     pub minimap_scale: Option<f64>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn default_dungeon_range() -> u32 {
@@ -202,9 +198,9 @@ impl Default for Settings {
             dungeon_hidden_tiers: Vec::new(),
             hidden_sections: Vec::new(),
             silent_sections: Vec::new(),
-            prospect_window: true,
+            prospect_window: false,
             prospect_map_turns: false,
-            minimap_overlay: true,
+            minimap_overlay: false,
             minimap_center: None,
             minimap_radius: None,
             minimap_scale: None,
@@ -312,6 +308,14 @@ mod tests {
         assert_eq!(s.dungeon_alert_lead, crate::core::dungeons::DEFAULT_LEAD);
         // Nor sections: all shown and notifying.
         assert!(Category::ALL.iter().all(|c| s.shows(*c) && s.notifies(*c)));
+    }
+
+    #[test]
+    fn prospecting_helpers_off_by_default() {
+        for s in [Settings::default(), Settings::parse(b"{}").unwrap()] {
+            assert!(!s.prospect_window && !s.minimap_overlay && !s.prospect_map_turns);
+            assert!(!s.sounds.prospect_spot && !s.sounds.prospect_found);
+        }
     }
 
     #[test]
