@@ -23,7 +23,7 @@ use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
     CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
-    OVERWORLD, RawBuff, TradeOffer, now,
+    OVERWORLD, RawBuff, Site, TradeOffer, now,
 };
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -199,10 +199,13 @@ impl Feed {
             format!("SELECT * FROM passive_craft_state WHERE owner_entity_id = {u}"),
             format!("SELECT crafting_recipe_desc.* FROM crafting_recipe_desc JOIN passive_craft_state ON crafting_recipe_desc.id = passive_craft_state.recipe_id WHERE passive_craft_state.owner_entity_id = {u}"),
             format!("SELECT building_state.* FROM building_state JOIN passive_craft_state ON building_state.entity_id = passive_craft_state.building_entity_id WHERE passive_craft_state.owner_entity_id = {u}"),
+            // Where the crafting buildings stand (claim hover text).
+            format!("SELECT location_state.* FROM location_state JOIN passive_craft_state ON location_state.entity_id = passive_craft_state.building_entity_id WHERE passive_craft_state.owner_entity_id = {u}"),
             // Active crafts (progress, recipe, count, building).
             format!("SELECT * FROM progressive_action_state WHERE owner_entity_id = {u}"),
             format!("SELECT crafting_recipe_desc.* FROM crafting_recipe_desc JOIN progressive_action_state ON crafting_recipe_desc.id = progressive_action_state.recipe_id WHERE progressive_action_state.owner_entity_id = {u}"),
             format!("SELECT building_state.* FROM building_state JOIN progressive_action_state ON building_state.entity_id = progressive_action_state.building_entity_id WHERE progressive_action_state.owner_entity_id = {u}"),
+            format!("SELECT location_state.* FROM location_state JOIN progressive_action_state ON location_state.entity_id = progressive_action_state.building_entity_id WHERE progressive_action_state.owner_entity_id = {u}"),
             format!("SELECT * FROM placeable_state WHERE owner_entity_id = {u}"),
             format!("SELECT placeable_desc.* FROM placeable_desc JOIN placeable_state ON placeable_desc.id = placeable_state.placeable_id WHERE placeable_state.owner_entity_id = {u}"),
             // Growth end per plant (exact), and the catalog growth time
@@ -266,6 +269,16 @@ impl Feed {
         }
         for id in self.store.rows("building_state").filter_map(|r| r.get(3).and_then(int)) {
             q.insert(format!("SELECT * FROM building_desc WHERE id = {id}"));
+        }
+        // Claim names of the crafting buildings (3-table joins are
+        // refused, so a lookup per claim). Not the dungeons' buildings.
+        let active = self.store.rows("progressive_action_state").filter_map(|r| r.get(1));
+        let passive = self.store.rows("passive_craft_state").filter_map(|r| r.get(3));
+        let buildings: HashSet<String> = active.chain(passive).map(key).collect();
+        for b in buildings {
+            if let Some(claim) = self.store.get("building_state", &b).and_then(|b| b.get(1).and_then(int)).filter(|c| *c != 0) {
+                q.insert(format!("SELECT * FROM claim_state WHERE entity_id = {claim}"));
+            }
         }
         for id in self.store.rows("resource_state").filter_map(|r| r.get(1).and_then(int)) {
             q.insert(format!("SELECT * FROM resource_desc WHERE id = {id}"));
@@ -711,6 +724,22 @@ impl Feed {
             .and_then(|d| d.get(2)?.as_str().map(str::to_string))
     }
 
+    /// Claim and overworld position of a crafting building:
+    /// `building_state` = [entity_id, claim_entity_id, …] → `claim_state` =
+    /// [entity_id, owner_player, owner_building, name, neutral];
+    /// `location_state` = [entity_id, chunk_index, x, z, dimension] (small
+    /// tiles, like `dungeon_state`).
+    fn site(&self, building_entity: &Value) -> Site {
+        let building = key(building_entity);
+        let claim_id = self.store.get("building_state", &building).and_then(|b| b.get(1)).filter(|c| int(c).is_some_and(|c| c != 0)).map(key);
+        let claim = claim_id.as_ref().and_then(|c| self.store.get("claim_state", c)).and_then(|c| c.get(3)?.as_str()).filter(|n| !n.is_empty()).map(str::to_string);
+        let location = self.store.get("location_state", &building).and_then(|l| {
+            let dimension = l.get(4).and_then(int)?;
+            (dimension == OVERWORLD).then_some((l.get(2)?.as_f64()?, l.get(3)?.as_f64()?))
+        });
+        Site { claim_id, claim, location }
+    }
+
     /// Active crafts: `progressive_action_state` = [entity_id,
     /// building_entity_id, function_type, progress, recipe_id, craft_count,
     /// last_crit_outcome, owner, lock_expiration, preparation]. Total =
@@ -741,6 +770,7 @@ impl Feed {
                     tier,
                     // `experience_per_progress` (column 12) = [[skill_id, xp], …].
                     skill: recipe.and_then(|r| r.get(12)?.as_array()?.first()?.as_array()?.first().and_then(int)),
+                    site: self.site(&row[1]),
                 }
             })
             // Recipe not loaded yet: total unknown (0 would look finished).
@@ -770,6 +800,7 @@ impl Feed {
                     duration: recipe.and_then(|r| r.get(2)?.as_f64()),
                     kind,
                     tier,
+                    site: self.site(&row[3]),
                 }
             })
             .collect()

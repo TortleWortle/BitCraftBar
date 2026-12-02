@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::core::placeables::{self, Placeable};
 use crate::core::trackers::{Craft, PlantTracker, Stage};
-use crate::core::types::{Dungeon, PassiveCraft, Plant};
+use crate::core::types::{Dungeon, PassiveCraft, Plant, Site};
 
 /// Order = display order (most urgent first).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,6 +45,9 @@ pub struct Badge {
     /// Fraction done (0–1) of each item where it's known (craft progress,
     /// time elapsed); the compact chips' tiny bars.
     pub progress: Vec<f64>,
+    /// Claim of each item whose claim is worth naming (crafts; see
+    /// [`Claims`]), for the hover text.
+    pub places: Vec<String>,
 }
 
 impl Badge {
@@ -114,7 +117,24 @@ impl Badge {
         let mut notes: Vec<&str> = self.details.iter().filter_map(|d| match d { Detail::Note(n) => Some(*n), _ => None }).collect();
         notes.dedup();
         parts.extend(notes.into_iter().map(str::to_string));
+        if let Some(places) = self.places_text() {
+            parts.push(places);
+        }
         parts.join(" · ")
+    }
+
+    /// "at Port Aurora", "at Port Aurora ×2, Hilltop" (most first).
+    fn places_text(&self) -> Option<String> {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in &self.places {
+            *counts.entry(p.as_str()).or_default() += 1;
+        }
+        let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let one_place = counts.len() == 1;
+        let names: Vec<String> =
+            counts.into_iter().map(|(name, n)| if one_place { name.to_string() } else { with_count(name.to_string(), n) }).collect();
+        (!names.is_empty()).then(|| format!("at {}", names.join(", ")))
     }
 }
 
@@ -180,18 +200,55 @@ fn with_count(label: String, count: usize) -> String {
 pub type Item = ((String, Option<i64>), BadgeState, Detail, Option<f64>);
 
 pub fn group(items: impl IntoIterator<Item = Item>) -> Vec<Badge> {
-    // (state, kind, tier) → (details, known fractions done).
-    type Groups = BTreeMap<(BadgeState, String, Option<i64>), (Vec<Detail>, Vec<f64>)>;
+    group_at(items.into_iter().map(|i| (i, None)))
+}
+
+/// [`group`] with the claim to name in the hover text, if any.
+fn group_at(items: impl IntoIterator<Item = (Item, Option<String>)>) -> Vec<Badge> {
+    // (state, kind, tier) → (details, known fractions done, places).
+    type Groups = BTreeMap<(BadgeState, String, Option<i64>), (Vec<Detail>, Vec<f64>, Vec<String>)>;
     let mut groups = Groups::new();
-    for ((kind, tier), state, detail, progress) in items {
-        let (details, fractions) = groups.entry((state, kind, tier)).or_default();
+    for (((kind, tier), state, detail, progress), place) in items {
+        let (details, fractions, places) = groups.entry((state, kind, tier)).or_default();
         details.push(detail);
         fractions.extend(progress.map(|f| f.clamp(0.0, 1.0)));
+        places.extend(place);
     }
     groups
         .into_iter()
-        .map(|((state, kind, tier), (details, progress))| Badge { kind, tier, count: details.len(), state, details, progress })
+        .map(|((state, kind, tier), (details, progress, places))| Badge { kind, tier, count: details.len(), state, details, progress, places })
         .collect()
+}
+
+/// A crafting building at least this far from the player (small tiles)
+/// is "far away": its claim is named on hover. A big claim (~3,500
+/// tiles) is ~60 across, so this is well outside the one you're in.
+pub const FAR_FROM_CLAIM: f64 = 150.0;
+
+/// When a craft's hover names its claim (user request: only when the
+/// crafts are in more than one claim, or the claim is far from the player).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Claims {
+    /// The crafts and passive crafts are in more than one claim.
+    pub multiple: bool,
+    /// The player's last overworld position (small tiles).
+    pub player: Option<(f64, f64)>,
+}
+
+impl Claims {
+    pub fn new<'a>(sites: impl IntoIterator<Item = &'a Site>, player: Option<(f64, f64)>) -> Self {
+        let ids: std::collections::BTreeSet<&str> = sites.into_iter().filter_map(|s| s.claim_id.as_deref()).collect();
+        Self { multiple: ids.len() > 1, player }
+    }
+
+    /// The claim's name, when it's worth showing.
+    pub fn label(&self, site: &Site) -> Option<String> {
+        let far = match (self.player, site.location) {
+            (Some(p), Some(b)) => (p.0 - b.0).hypot(p.1 - b.1) >= FAR_FROM_CLAIM,
+            _ => false,
+        };
+        site.claim.clone().filter(|_| self.multiple || far)
+    }
 }
 
 /// The soonest end of anything still running (plants growing, passive
@@ -300,8 +357,8 @@ pub fn placeables(list: &[Placeable], now: f64) -> Vec<Badge> {
     }))
 }
 
-pub fn passive(crafts: &[PassiveCraft], now: f64) -> Vec<Badge> {
-    group(crafts.iter().map(|c| {
+pub fn passive(crafts: &[PassiveCraft], now: f64, claims: &Claims) -> Vec<Badge> {
+    group_at(crafts.iter().map(|c| {
         let (state, detail, progress) = if c.is_finished(now) {
             (BadgeState::Finished, Detail::Note("Ready to collect"), None)
         } else if c.started_at.is_none() {
@@ -311,13 +368,13 @@ pub fn passive(crafts: &[PassiveCraft], now: f64) -> Vec<Badge> {
             let progress = c.started_at.zip(c.ends_at()).and_then(|(start, end)| elapsed(start, end, now));
             (BadgeState::Processing, Detail::EndsAt(c.ends_at(), true), progress)
         };
-        (label(c.kind.as_deref(), c.tier, &c.name), state, detail, progress)
+        ((label(c.kind.as_deref(), c.tier, &c.name), state, detail, progress), claims.label(&c.site))
     }))
 }
 
 /// `active_window`: a craft that progressed this recently is being worked on.
-pub fn crafts(crafts: &[Craft], now: f64, active_window: f64) -> Vec<Badge> {
-    group(crafts.iter().map(|c| {
+pub fn crafts(crafts: &[Craft], now: f64, active_window: f64, claims: &Claims) -> Vec<Badge> {
+    group_at(crafts.iter().map(|c| {
         // Active crafts have no time left (rate-based ETAs were removed as
         // too inaccurate), so orange shows the percent too.
         let state = if c.is_complete() {
@@ -329,7 +386,7 @@ pub fn crafts(crafts: &[Craft], now: f64, active_window: f64) -> Vec<Badge> {
         };
         let (detail, progress) =
             if state == BadgeState::Finished { (Detail::Note("Done"), None) } else { (Detail::Percent(c.fraction()), Some(c.fraction())) };
-        (label(c.kind.as_deref(), c.tier, &c.name), state, detail, progress)
+        ((label(c.kind.as_deref(), c.tier, &c.name), state, detail, progress), claims.label(&c.site))
     }))
 }
 
@@ -358,6 +415,41 @@ mod tests {
             started_growing_at: None,
             growth_duration: None,
         }
+    }
+
+    #[test]
+    fn claims_on_hover() {
+        let site = |id: &str, name: &str, at: (f64, f64)| Site { claim_id: Some(id.into()), claim: Some(name.into()), location: Some(at) };
+        let home = site("1", "Port Aurora", (100.0, 100.0));
+        let away = site("2", "Hilltop", (1000.0, 100.0));
+        // One claim, player in it: nothing; far from it: named.
+        let one = Claims::new([&home, &home], Some((120.0, 90.0)));
+        assert_eq!(one.label(&home), None);
+        assert_eq!(Claims { player: Some((400.0, 100.0)), ..one.clone() }.label(&home).as_deref(), Some("Port Aurora"));
+        // Position unknown: not far.
+        assert_eq!(Claims { player: None, ..one }.label(&home), None);
+        // Two claims: always named; not in a claim: never.
+        let two = Claims::new([&home, &away], Some((120.0, 90.0)));
+        assert_eq!(two.label(&home).as_deref(), Some("Port Aurora"));
+        assert_eq!(two.label(&Site { location: Some((5000.0, 0.0)), ..Site::default() }), None);
+
+        let passive_craft = |site: &Site| PassiveCraft {
+            id: "x".into(),
+            name: "Cloth".into(),
+            building: "Loom".into(),
+            started_at: None,
+            reported_complete: false,
+            duration: None,
+            kind: Some("Cloth".into()),
+            tier: Some(1),
+            site: site.clone(),
+        };
+        let b = passive(&[passive_craft(&home), passive_craft(&away), passive_craft(&home)], 0.0, &two);
+        assert_eq!(b[0].tooltip(0.0), "Queued · at Port Aurora ×2, Hilltop");
+        let b = passive(&[passive_craft(&away)], 0.0, &two);
+        assert_eq!(b[0].tooltip(0.0), "Queued · at Hilltop");
+        let b = passive(&[passive_craft(&home)], 0.0, &Claims::default());
+        assert_eq!(b[0].tooltip(0.0), "Queued");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::skill::Skill;
 use super::status::{HealthStatus, StatusMonitor};
-use super::types::{CraftInfo, PassiveCraft, Plant};
+use super::types::{CraftInfo, PassiveCraft, Plant, Site};
 
 // MARK: - Experience
 
@@ -244,6 +244,8 @@ pub struct Craft {
     pub kind: Option<String>,
     pub tier: Option<i64>,
     pub skill: Option<i64>,
+    /// Building's claim and position (hover text).
+    pub site: Site,
     /// Last progress made by the player (see [`CraftTracker::mark_worked`]).
     pub worked_at: Option<f64>,
     /// The player's own progress (time, progress), last `ETA_WINDOW`
@@ -476,6 +478,7 @@ impl CraftTracker {
                 kind: info.kind.clone(),
                 tier: info.tier,
                 skill: info.skill,
+                site: info.site.clone(),
                 worked_at: None,
                 samples: Vec::new(),
                 eta_end: None,
@@ -485,6 +488,7 @@ impl CraftTracker {
             entry.kind = info.kind.clone();
             entry.tier = info.tier;
             entry.building = info.building.clone();
+            entry.site = info.site.clone();
             entry.total = info.total;
             // Live updates are fresher; never move backwards.
             entry.progress = entry.progress.max(info.progress);
@@ -1012,6 +1016,7 @@ mod tests {
             completed: false,
             kind: None,
             tier: None,
+            site: Site::default(),
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1049,6 +1054,7 @@ mod tests {
             completed: false,
             kind: None,
             tier: None,
+            site: Site::default(),
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1100,6 +1106,7 @@ mod tests {
             completed: false,
             kind: None,
             tier: None,
+            site: Site::default(),
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1140,6 +1147,7 @@ mod tests {
             duration: Some(60.0),
             kind: None,
             tier: None,
+            site: Site::default(),
         };
         let mut passive = PassiveCraftTracker::default();
         // A bulk 7s apart, another item, and a far-off one of the same item.
@@ -1174,6 +1182,7 @@ mod tests {
             completed: progress >= 100,
             kind: None,
             tier: None,
+            site: Site::default(),
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1204,6 +1213,7 @@ mod tests {
             completed: false,
             kind: None,
             tier: None,
+            site: Site::default(),
             skill: None,
         }]);
         crafts.handle_progress("1", 12, 5.0);

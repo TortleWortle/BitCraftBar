@@ -472,8 +472,8 @@ fn debug_line(m: &Model) -> String {
     format!(
         "{line} | gather {gather} | badges plants [{}] passive [{}] crafts [{}] dungeons [{}]{placeables}",
         texts(badges::plants(&m.plants.plants, m.now)),
-        texts(badges::passive(&m.passive.crafts, m.now)),
-        texts(badges::crafts(&m.crafts.sorted(), m.now, m.crafts.active_window)),
+        texts(badges::passive(&m.passive.crafts, m.now, &m.claims())),
+        texts(badges::crafts(&m.crafts.sorted(), m.now, m.crafts.active_window, &m.claims())),
         texts(badges::dungeons(&m.nearby_dungeons(), m.now)),
     )
 }
@@ -1218,7 +1218,7 @@ impl Panel {
             .child(section_title("Passive crafts"))
             .child(badges(
                 "passive-badge",
-                &badges::passive(&m.passive.crafts, now),
+                &badges::passive(&m.passive.crafts, now, &m.claims()),
                 now,
                 theme,
             ))
@@ -1367,7 +1367,7 @@ impl Panel {
             .child(section_title("Crafts"))
             .child(badges(
                 "craft-badge",
-                &badges::crafts(crafts, now, window),
+                &badges::crafts(crafts, now, window, &m.claims()),
                 now,
                 theme,
             ))

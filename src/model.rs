@@ -266,6 +266,14 @@ impl Model {
         self.overworld
     }
 
+    /// Which crafts' claims the badges' hover text names (see
+    /// `badges::Claims`).
+    pub fn claims(&self) -> crate::core::badges::Claims {
+        let active = self.crafts.crafts.values().map(|c| &c.site);
+        let passive = self.passive.crafts.iter().map(|c| &c.site);
+        crate::core::badges::Claims::new(active.chain(passive), self.overworld)
+    }
+
     /// Display name, or the entity id until it's known.
     pub fn name(&self) -> String {
         self.username.clone().unwrap_or_else(|| format!("Character {}", self.user_id))

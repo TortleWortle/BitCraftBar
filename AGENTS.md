@@ -167,6 +167,15 @@ the popup; they moved to the main window.
   growth timer row is missing), green → `Ready to
   harvest` / `Ready to collect` / `Done`. Active crafts have no time left
   (the rate-based ETA was removed), so orange crafts show percent too.
+  **Claim** (user request; crafts and passive crafts, so also the compact
+  chips' hover): `… · at CSB Port Aurora`, or `at Port Aurora ×2,
+  Hilltop` when a badge spans claims, **only when it matters**
+  (`badges::Claims`): the character's crafts + passive crafts are in
+  more than one claim (then every one is named), or this craft's
+  building is ≥ 150 small tiles (`FAR_FROM_CLAIM`; a big claim is ~60
+  across) from the player's last overworld position. Unknown position →
+  only the several-claims rule. Buildings outside a claim (claim id 0)
+  name nothing.
   **Pulse** (user request): a plant / passive craft badge pulses
   (opacity animation) when something in it finishes within 30s
   (`Badge::ends_soon`, `ui::PULSE_WITHIN`). Only orange badges with a known
@@ -970,7 +979,9 @@ game token was rejected: account risk, and the relay has the same data.
     never changed.
   - **Lookups** (`Feed::wanted_lookups` / `sync_lookups`): rows a join
     can't reach: `item_desc` / `building_desc` for the current crafts'
-    recipes and buildings, and for the **current gather target only**
+    recipes and buildings, `claim_state WHERE entity_id = …` for the
+    crafting buildings' claims (3-table joins are refused: "Invalid
+    number of tables in subscription: 3"), and for the **current gather target only**
     `resource_desc`, `extraction_recipe_desc WHERE resource_id = …` and
     `resource_growth_recipe_desc`. One `SubscribeSingle` per query, each
     with its own `query_id`; after every update the wanted set is
@@ -1107,6 +1118,10 @@ game token was rejected: account risk, and the relay has the same data.
   Queued/Processing/Complete, slot), `crafting_recipe_desc` (name,
   time_requirement = duration, crafted_item_stacks), `item_desc`,
   `building_state` → `building_desc` (names; second lookup round),
+  crafting buildings' `building_state.claim_entity_id` (column 1) →
+  `claim_state` (name, column 3; lookup) and `location_state` =
+  [entity_id, chunk_index, x, z, dimension] (small tiles; fixed joins on
+  both craft tables) for the claim hover text,
   `placeable_state` (owner, placeable_id) → `placeable_desc` (name, tag,
   tier), and for owned placeable types `placeable_growth_desc` and
   `placeable_interaction_desc` (fixed joins).

@@ -629,12 +629,12 @@ fn section_badges(m: &Model, section: Category) -> Option<Vec<Badge>> {
             list.sort_by(|a, b| (a.state, &a.kind, a.tier).cmp(&(b.state, &b.kind, b.tier)));
             list
         }
-        Category::Crafts => badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window),
+        Category::Crafts => badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window, &m.claims()),
         Category::Passive => {
             if !m.passive.has_loaded {
                 return None;
             }
-            badges::passive(&m.passive.crafts, now)
+            badges::passive(&m.passive.crafts, now, &m.claims())
         }
         other => badges::placeables(&m.placeables.in_category(other), now),
     })

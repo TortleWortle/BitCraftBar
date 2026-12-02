@@ -12,6 +12,17 @@ pub fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Where a craft's building stands (user request: name the claim on
+/// hover when it matters, see `badges::Claims`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Site {
+    /// Claim entity id and name (None: not in a claim, or not loaded).
+    pub claim_id: Option<String>,
+    pub claim: Option<String>,
+    /// Overworld position in small tiles (None: unknown or an interior).
+    pub location: Option<(f64, f64)>,
+}
+
 /// One active (non-passive) craft (relay `progressive_action_state`).
 #[derive(Clone, Debug)]
 pub struct CraftInfo {
@@ -27,6 +38,7 @@ pub struct CraftInfo {
     /// Skill the recipe trains (`Skill` id): progress only counts as the
     /// player's own when they gained XP in it (others can work on it too).
     pub skill: Option<i64>,
+    pub site: Site,
 }
 
 /// One passive craft (relay `passive_craft_state`).
@@ -43,6 +55,7 @@ pub struct PassiveCraft {
     /// Crafted item's tag and tier, for badges.
     pub kind: Option<String>,
     pub tier: Option<i64>,
+    pub site: Site,
 }
 
 impl PassiveCraft {
