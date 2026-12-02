@@ -206,6 +206,12 @@ pub fn set_window_frame(window: &mut Window, frame: Bounds<Pixels>, cx: &App) {
         .detach();
 }
 
+/// Windows: `frame` is the client area (what GPUI's bounds are), while
+/// `SetWindowPos` places the outer window. Without a title bar GPUI insets
+/// the client area by the invisible resize frame (~8 px left / right /
+/// bottom at 100%, 1 px top on Windows 11), so passing GPUI's origin
+/// straight through moved the window right (and down) and shrank it on
+/// every resize: the floating window crept right (user report).
 #[cfg(target_os = "windows")]
 pub fn set_window_frame(window: &mut Window, frame: Bounds<Pixels>, cx: &App) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
@@ -215,10 +221,70 @@ pub fn set_window_frame(window: &mut Window, frame: Bounds<Pixels>, cx: &App) {
     let (x, y, w, h) = (px(frame.origin.x), px(frame.origin.y), px(frame.size.width), px(frame.size.height));
     cx.foreground_executor()
         .spawn(async move {
+            let Some((outer, client)) = window_and_client(hwnd) else { return };
+            let (left, top) = (client.left - outer.left, client.top - outer.top);
+            let extra_w = (outer.right - outer.left) - (client.right - client.left);
+            let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
             // SAFETY: hwnd belongs to a live GPUI window on this thread.
-            unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+            unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x - left, y - top, w + extra_w, h + extra_h, SWP_NOZORDER | SWP_NOACTIVATE) };
         })
         .detach();
+}
+
+/// Outer window and client rects, both in screen pixels.
+#[cfg(target_os = "windows")]
+fn window_and_client(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<(windows_sys::Win32::Foundation::RECT, windows_sys::Win32::Foundation::RECT)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowInfo, WINDOWINFO};
+    // SAFETY: plain struct out-parameter; cbSize set as the API requires.
+    unsafe {
+        let mut info: WINDOWINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<WINDOWINFO>() as u32;
+        (GetWindowInfo(hwnd, &mut info) != 0).then_some((info.rcWindow, info.rcClient))
+    }
+}
+
+/// Resize a window keeping its top-left corner where it is *now* (the
+/// floating and prospecting windows, sized to their content). Reads the
+/// position from the native window instead of GPUI's bounds, so it can't
+/// drift through coordinate conversions (GPUI's macOS bounds are relative
+/// to the window's own screen, its Windows bounds to the client area).
+#[cfg(target_os = "macos")]
+pub fn resize_keeping_top_left(window: &mut Window, size: gpui::Size<Pixels>, cx: &App) {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Some(ns_window) = ns_window(window) else { return };
+    let (w, h) = (size.width.to_f64(), size.height.to_f64());
+    cx.foreground_executor()
+        .spawn(async move {
+            let frame = ns_window.frame();
+            let top = frame.origin.y + frame.size.height;
+            ns_window.setFrame_display(NSRect::new(NSPoint::new(frame.origin.x, top - h), NSSize::new(w, h)), true);
+        })
+        .detach();
+}
+
+#[cfg(target_os = "windows")]
+pub fn resize_keeping_top_left(window: &mut Window, size: gpui::Size<Pixels>, cx: &App) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
+    let Some(hwnd) = hwnd(window) else { return };
+    let scale = window.scale_factor();
+    let (w, h) = ((f32::from(size.width) * scale).round() as i32, (f32::from(size.height) * scale).round() as i32);
+    cx.foreground_executor()
+        .spawn(async move {
+            let Some((outer, client)) = window_and_client(hwnd) else { return };
+            let extra_w = (outer.right - outer.left) - (client.right - client.left);
+            let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
+            // SAFETY: hwnd belongs to a live GPUI window on this thread.
+            unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w + extra_w, h + extra_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        })
+        .detach();
+}
+
+/// Linux: X11 keeps the top-left corner on resize.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn resize_keeping_top_left(window: &mut Window, size: gpui::Size<Pixels>, _cx: &App) {
+    window.resize(size);
 }
 
 /// Linux: X11 keeps the top-left corner on resize; Wayland windows can't

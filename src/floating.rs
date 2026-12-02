@@ -200,8 +200,7 @@ fn fit(state: &Entity<AppState>, user_id: &str, width: Pixels, height: Pixels, w
     state.update(cx, |s, _| {
         s.floating_size.insert(user_id.to_string(), wanted);
     });
-    let frame = Bounds { origin: window.bounds().origin, size: wanted };
-    crate::platform::set_window_frame(window, frame, cx);
+    crate::platform::resize_keeping_top_left(window, wanted, cx);
 }
 
 /// Small icon button (compact toggle). Doesn't start a window drag.

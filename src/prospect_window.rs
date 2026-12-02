@@ -223,7 +223,7 @@ impl Render for ProspectWindow {
                     return;
                 }
                 fitted.set(Some(wanted));
-                crate::platform::set_window_frame(window, Bounds { origin: window.bounds().origin, size: wanted }, cx);
+                crate::platform::resize_keeping_top_left(window, wanted, cx);
             })
             .child(
                 div()

@@ -896,6 +896,18 @@ Events for a character that's no longer tracked are dropped.
   edge next to the tray fixed (GPUI's own `resize` on macOS keeps the bottom
   edge, so the popup would slide under the menu bar). Taller than the screen
   → scrolls. On Wayland the compositor positions windows.
+  **Windows**: GPUI's bounds are the *client* area, inset (no title bar)
+  by the invisible resize frame (~8 px left / right / bottom at 100%, 1
+  px top on Windows 11), while `SetWindowPos` places the outer window;
+  `set_window_frame` converts with the live offsets (`GetWindowInfo`).
+  It used to pass GPUI's origin straight through, so every resize moved
+  the window ~8 px right and shrank it: the floating window crept right
+  (user report). The floating and prospecting windows resize with
+  `platform::resize_keeping_top_left`, which reads the corner from the
+  native window (macOS `frame`, Windows `SWP_NOMOVE`) instead of
+  round-tripping GPUI's bounds (on macOS those are relative to the
+  window's own screen, so a window on a second display would have
+  jumped).
 - **No keepalive window**: GPUI quits on Linux/Windows when the last window
   closes. An invisible 1×1 window used to stay open for that; the main
   window does it now (it's open until the app quits, see Main window).
