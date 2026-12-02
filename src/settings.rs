@@ -40,6 +40,10 @@ pub struct Settings {
     /// (user request; default on).
     #[serde(default = "yes")]
     pub prospect_window: bool,
+    /// The prospecting map turns with the character (heading up) instead
+    /// of north up (user request; default off).
+    #[serde(default)]
+    pub prospect_map_turns: bool,
 }
 
 fn yes() -> bool {
@@ -178,6 +182,7 @@ impl Default for Settings {
             hidden_sections: Vec::new(),
             silent_sections: Vec::new(),
             prospect_window: true,
+            prospect_map_turns: false,
         }
     }
 }

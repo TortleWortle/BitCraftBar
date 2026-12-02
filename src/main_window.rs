@@ -399,8 +399,25 @@ impl MainWindow {
 
     /// Prospecting window (user request): opens by itself while a
     /// character is prospecting.
-    fn prospect_setting(&self, on: bool, theme: Theme) -> impl IntoElement {
-        let state = self.state.clone();
+    fn prospect_setting(&self, settings: &Settings, theme: Theme) -> impl IntoElement {
+        let toggle = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Settings, bool)| {
+            let state = self.state.clone();
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .child(checkbox(on, theme))
+                .child(label)
+                .on_click(move |_, _, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        set(&mut s.settings, !on);
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+        };
         div()
             .flex()
             .flex_col()
@@ -408,23 +425,17 @@ impl MainWindow {
             .child(section_title("Prospecting"))
             .child(
                 div()
-                    .id("prospect-window")
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .child(checkbox(on, theme))
-                    .child("Prospecting window")
-                    .on_click(move |_, _, cx: &mut App| {
-                        state.update(cx, |s, cx| {
-                            s.settings.prospect_window = !on;
-                            s.settings.save();
-                            cx.notify();
-                        })
-                    }),
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1p5()
+                    .child(toggle("prospect-window", "Prospecting window", settings.prospect_window, |s, v| s.prospect_window = v))
+                    .child(toggle("prospect-turns", "Map turns with the character", settings.prospect_map_turns, |s, v| {
+                        s.prospect_map_turns = v
+                    })),
             )
             .child(div().text_color(theme.secondary).child(
-                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked.",
+                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up.",
             ))
     }
 
@@ -687,7 +698,7 @@ impl Render for MainWindow {
         body.push(divider(theme).into_any_element());
         body.push(self.section_settings(&state.settings, theme).into_any_element());
         body.push(divider(theme).into_any_element());
-        body.push(self.prospect_setting(state.settings.prospect_window, theme).into_any_element());
+        body.push(self.prospect_setting(&state.settings, theme).into_any_element());
         body.push(divider(theme).into_any_element());
         body.push(self.fish_alerts(&state.settings.escaped_fish, theme).into_any_element());
         body.push(divider(theme).into_any_element());

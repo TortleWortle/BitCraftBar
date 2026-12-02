@@ -199,8 +199,9 @@ invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
-*Show* and a *Notify* checkbox), the **Prospecting** window checkbox
-(see Prospecting), the **escaped fish** alert toggles (see
+*Show* and a *Notify* checkbox), the **Prospecting** checkboxes
+(window on/off, map turns with the character; see Prospecting), the
+**escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
 5,000 small hex tiles, or **Global**; `dungeons::RANGES`, saved as
@@ -521,8 +522,16 @@ to locate"), and the map:
   standing). The relay has **no facing or camera direction** (checked
   every table's columns: `mobile_entity_state` only has location,
   destination, `is_walking`), so this is the closest; a dot until the
-  player moves. North-up rather than heading-up because the heading is
-  only known while walking and the game's camera can rotate.
+  player moves. North up by default (the heading is only known after
+  walking, and the game's camera can rotate).
+- **Turning map** (user request: "make the map turn with your character
+  with a solid arrow pointing up"; setting `prospect_map_turns`, default
+  off): the world is rotated so the heading points up
+  (`screen_offset`, tested), the player is a solid triangle pointing up,
+  and a bold "N" sits on the map's edge where north is. North up (with
+  the normal arrow / dot) until a heading is known. Switched with the
+  "north up" / "turns" label in the map's top-right corner or the main
+  window checkbox.
 - Not seen on screen yet (only built and unit-tested).
 
 ## Status rules
@@ -1239,8 +1248,9 @@ connection. Replaced by the relay (user request).
   `silent_sections` (floating window sections not shown / not notifying,
   by key: `plants`, `crafts`, `passive`, `trees`, `animals`, `traps`,
   `fishing`, `sifters`, `surveyors`, `other`; default none),
-  `prospect_window` (open the prospecting window, default on), per
-  character `prospect_origin` (its position). The
+  `prospect_window` (open the prospecting window, default on),
+  `prospect_map_turns` (its map turns with the character, default off),
+  per character `prospect_origin` (its position). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

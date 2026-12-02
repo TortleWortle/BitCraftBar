@@ -8,7 +8,7 @@
 //! saved per character.
 
 use std::cell::Cell;
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -243,14 +243,29 @@ impl Render for ProspectWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
                     .child(header)
                     .child(distance_row)
-                    .child(minimap(&p, here, m.heading.angle, theme)),
+                    .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme)),
             )
             .into_any_element()
     }
 }
 
 /// Top-down map, north up, centered on the player.
-fn minimap(p: &Prospect, here: Option<(f64, f64)>, heading: Option<f64>, theme: Theme) -> impl IntoElement {
+/// `turns` (user request, setting): the map turns so the direction the
+/// player moves points up (a solid arrow up, "N" on the edge where north
+/// is); north up until they've moved.
+fn minimap(
+    p: &Prospect,
+    here: Option<(f64, f64)>,
+    heading: Option<f64>,
+    turns: bool,
+    state: &Entity<AppState>,
+    theme: Theme,
+) -> impl IntoElement {
+    // Rotation applied to the world (radians, counter-clockwise).
+    let rotation = match (turns, heading) {
+        (true, Some(h)) => Some(FRAC_PI_2 - h),
+        _ => None,
+    };
     let center = here.or(p.target).or(p.origin).or(p.found.last().copied());
     let radius = center.map_or(MIN_VIEW, |c| view_radius(p, c));
     // Pixels per small tile.
@@ -263,12 +278,50 @@ fn minimap(p: &Prospect, here: Option<(f64, f64)>, heading: Option<f64>, theme: 
         move |bounds, _, window, _| {
             let Some(center) = center else { return };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint_map(window, bounds, center, scale, &p, here, heading, theme);
+                paint_map(window, bounds, center, scale, rotation, &p, here, heading, theme);
             });
         },
     )
     .size_full();
     let label = |text: String| div().text_size(px(10.0)).text_color(theme.secondary).child(text);
+    // "N" where north is: top center, or on the edge when turning.
+    let north = match rotation {
+        None => div().absolute().top_0p5().left_0().right_0().flex().justify_center().child(label("N".into())),
+        Some(r) => {
+            let a = FRAC_PI_2 + r;
+            let edge = (MAP_SIZE / 2.0 - 7.0) as f64;
+            let (x, y) = (MAP_SIZE as f64 / 2.0 + edge * a.cos(), MAP_SIZE as f64 / 2.0 - edge * a.sin());
+            div()
+                .absolute()
+                .left(px(x as f32 - 4.0))
+                .top(px(y as f32 - 7.0))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.text)
+                .child("N")
+        }
+    };
+    // Switch between north up and turning (saved).
+    let toggle_state = state.clone();
+    let toggle = div()
+        .id("map-turns")
+        .absolute()
+        .top_0p5()
+        .right_1()
+        .px_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .child(label(if turns { "turns".into() } else { "north up".into() }))
+        // Don't start a window drag.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            toggle_state.update(cx, |s, cx| {
+                s.settings.prospect_map_turns = !turns;
+                s.settings.save();
+                cx.notify();
+            })
+        });
     div()
         .relative()
         .w(px(MAP_SIZE))
@@ -278,7 +331,8 @@ fn minimap(p: &Prospect, here: Option<(f64, f64)>, heading: Option<f64>, theme: 
         .border_color(theme.border)
         .bg(theme.track)
         .child(map)
-        .child(div().absolute().top_0p5().left_0().right_0().flex().justify_center().child(label("N".into())))
+        .child(north)
+        .child(toggle)
         .child(
             div()
                 .absolute()
@@ -340,15 +394,16 @@ fn paint_map(
     bounds: Bounds<Pixels>,
     center: (f64, f64),
     scale: f64,
+    rotation: Option<f64>,
     p: &Prospect,
     here: Option<(f64, f64)>,
     heading: Option<f64>,
     theme: Theme,
 ) {
     let mid = bounds.center();
-    // East = right, north = up.
-    let at = |(x, z): (f64, f64)| -> Point<Pixels> {
-        point(mid.x + px(((x - center.0) * scale) as f32), mid.y - px(((z - center.1) * scale) as f32))
+    let at = |q: (f64, f64)| -> Point<Pixels> {
+        let (x, y) = screen_offset(q, center, scale, rotation);
+        point(mid.x + px(x as f32), mid.y + px(y as f32))
     };
     let purple = rgb(PROSPECT_RGB);
     let circle = |window: &mut Window, c: Point<Pixels>, r: f32, fill: Rgba, border: Rgba, width: f32| {
@@ -411,12 +466,19 @@ fn paint_map(
     }
 
     // The player: an arrow the way they last moved, a dot before that.
+    // Turning map: a solid triangle pointing up.
     if let Some(h) = here {
         let c = at(h);
         match heading {
             Some(angle) => {
                 let tip = |a: f64, r: f64| point(c.x + px((r * a.cos()) as f32), c.y - px((r * a.sin()) as f32));
-                let arrow = [tip(angle, 9.0), tip(angle + 2.5, 6.5), tip(angle + PI, 2.5), tip(angle - 2.5, 6.5)];
+                let arrow = match rotation {
+                    Some(r) => {
+                        let up = angle + r;
+                        vec![tip(up, 10.0), tip(up + 2.45, 7.5), tip(up - 2.45, 7.5)]
+                    }
+                    None => vec![tip(angle, 9.0), tip(angle + 2.5, 6.5), tip(angle + PI, 2.5), tip(angle - 2.5, 6.5)],
+                };
                 let mut b = PathBuilder::fill();
                 b.add_polygon(&arrow, true);
                 if let Ok(path) = b.build() {
@@ -426,6 +488,14 @@ fn paint_map(
             None => circle(window, c, 4.5, theme.text, theme.bg, 1.5),
         }
     }
+}
+
+/// Pixels right / down from the map's center for a point (small tiles):
+/// east = right, north = up, turned by `rotation` (counter-clockwise).
+fn screen_offset((x, z): (f64, f64), center: (f64, f64), scale: f64, rotation: Option<f64>) -> (f64, f64) {
+    let (sin, cos) = rotation.unwrap_or(0.0).sin_cos();
+    let (dx, dz) = ((x - center.0) * scale, (z - center.1) * scale);
+    (dx * cos - dz * sin, -(dx * sin + dz * cos))
 }
 
 /// The area's outline (small tiles): the far arc, then the near arc back
@@ -475,5 +545,21 @@ mod tests {
         assert!(w as f64 <= MAP_SIZE as f64 * 0.4 && units >= 5.0, "{units} {w}");
         // The band: far arc + near arc back.
         assert_eq!(area_polygon(&p.area().unwrap()).len(), 34);
+    }
+
+    #[test]
+    fn turning_map_puts_the_heading_up() {
+        let close = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
+        // North up: east is right, north is up (screen y down).
+        assert!(close(screen_offset((10.0, 0.0), (0.0, 0.0), 1.0, None), (10.0, 0.0)));
+        assert!(close(screen_offset((0.0, 10.0), (0.0, 0.0), 1.0, None), (0.0, -10.0)));
+        // Walking east (heading 0): east is up, north is left.
+        let r = Some(FRAC_PI_2 - 0.0);
+        assert!(close(screen_offset((10.0, 0.0), (0.0, 0.0), 1.0, r), (0.0, -10.0)));
+        assert!(close(screen_offset((0.0, 10.0), (0.0, 0.0), 1.0, r), (-10.0, 0.0)));
+        // Walking south-west: south-west is up.
+        let h = -3.0 * PI / 4.0;
+        let (x, y) = screen_offset((h.cos() * 10.0, h.sin() * 10.0), (0.0, 0.0), 1.0, Some(FRAC_PI_2 - h));
+        assert!(x.abs() < 1e-9 && (y + 10.0).abs() < 1e-9, "{x} {y}");
     }
 }
