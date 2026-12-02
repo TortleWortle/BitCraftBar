@@ -130,6 +130,40 @@ pub fn make_overlay(window: &Window) {
 #[cfg(not(target_os = "windows"))]
 pub fn make_overlay(_window: &Window) {}
 
+/// Let mouse clicks pass through a window to whatever is under it (the
+/// prospecting arrow over the game), or catch them again (to drag it).
+/// macOS: `ignoresMouseEvents` (+ no shadow: the window is transparent).
+/// Windows: layered + transparent extended styles (untested). Linux: not
+/// supported (the arrow stays clickable).
+#[cfg(target_os = "macos")]
+pub fn set_click_through(window: &Window, on: bool) {
+    let Some(ns_window) = ns_window(window) else { return };
+    ns_window.setIgnoresMouseEvents(on);
+    ns_window.setHasShadow(false);
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_click_through(window: &Window, on: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+    };
+    let Some(hwnd) = hwnd(window) else { return };
+    let flags = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+    // SAFETY: hwnd belongs to a live GPUI window on this thread.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { style | flags } else { style & !flags });
+        if on {
+            // A layered window stays invisible until its attributes are set.
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn set_click_through(_window: &Window, _on: bool) {}
+
 /// Start dragging a titlebar-less window from a mouse-down handler.
 /// macOS: `performWindowDragWithEvent` with the mouse-down being handled
 /// (GPUI's `start_window_move` is a no-op there). Linux: GPUI's own.

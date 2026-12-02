@@ -9,6 +9,7 @@ mod assets;
 mod core;
 mod floating;
 mod prospect_window;
+mod arrow_window;
 mod main_window;
 mod model;
 mod net;
@@ -139,7 +140,10 @@ fn spawn_loops(
                 break;
             }
             // Prospecting windows open / close with the search.
-            let _ = cx.update(|cx| prospect_window::sync(&s, cx));
+            let _ = cx.update(|cx| {
+                prospect_window::sync(&s, cx);
+                arrow_window::sync(&s, cx);
+            });
         }
     })
     .detach();

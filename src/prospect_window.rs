@@ -243,13 +243,50 @@ impl Render for ProspectWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
                     .child(header)
                     .child(distance_row)
-                    .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme)),
+                    .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
+                    .when(state.settings.prospect_arrow, |d| {
+                        let unlocked = state.arrow_unlocked.contains(&self.user_id);
+                        d.child(arrow_controls(&self.state, &self.user_id, unlocked, theme))
+                    }),
             )
             .into_any_element()
     }
 }
 
 /// Top-down map, north up, centered on the player.
+/// The arrow overlay's controls (`crate::arrow_window`): unlock to drag it
+/// over the character / lock (clicks pass through).
+fn arrow_controls(state: &Entity<AppState>, user_id: &str, unlocked: bool, theme: Theme) -> impl IntoElement {
+    let (st, id) = (state.clone(), user_id.to_string());
+    let move_button = div()
+        .id("arrow-move")
+        .px_1p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .child(if unlocked { "Lock" } else { "Move" })
+        // Don't start a window drag.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(crate::floating::tooltip(
+            if unlocked { "Lock the arrow: clicks go through it to the game" } else { "Unlock the arrow to drag it over your character" },
+            theme,
+        ))
+        // Deferred: it updates the arrow's window from this one's handler.
+        .on_click(move |_, _, cx| {
+            let (st, id) = (st.clone(), id.clone());
+            cx.defer(move |cx| crate::arrow_window::set_unlocked(&st, &id, !unlocked, cx));
+        });
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(11.0))
+        .child(div().flex_1().text_color(theme.secondary).child("Arrow (up = the way you walk)"))
+        .child(move_button)
+}
+
 /// `turns` (user request, setting): the map turns so the direction the
 /// player moves points up (a solid arrow up, "N" on the edge where north
 /// is); north up until they've moved.

@@ -432,10 +432,11 @@ impl MainWindow {
                     .child(toggle("prospect-window", "Prospecting window", settings.prospect_window, |s, v| s.prospect_window = v))
                     .child(toggle("prospect-turns", "Map turns with the character", settings.prospect_map_turns, |s, v| {
                         s.prospect_map_turns = v
-                    })),
+                    }))
+                    .child(toggle("prospect-arrow", "Arrow overlay", settings.prospect_arrow, |s, v| s.prospect_arrow = v)),
             )
             .child(div().text_color(theme.secondary).child(
-                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up.",
+                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up. The arrow overlay is a big arrow without a window to place over your character (Move in the prospecting window, then Lock: clicks go through it); up means keep walking the way you're going.",
             ))
     }
 

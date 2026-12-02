@@ -44,6 +44,10 @@ pub struct Settings {
     /// of north up (user request; default off).
     #[serde(default)]
     pub prospect_map_turns: bool,
+    /// Show the arrow overlay while prospecting (user request; default
+    /// on).
+    #[serde(default = "yes")]
+    pub prospect_arrow: bool,
 }
 
 fn yes() -> bool {
@@ -82,6 +86,10 @@ pub struct CharacterSettings {
     /// coordinates), kept when the user moves it.
     #[serde(default)]
     pub prospect_origin: Option<(f32, f32)>,
+    /// Its arrow overlay's position (top-left, logical screen
+    /// coordinates; placed over the character by the user).
+    #[serde(default)]
+    pub arrow_origin: Option<(f32, f32)>,
 }
 
 /// The single-character format (before multiple characters): read once
@@ -183,6 +191,7 @@ impl Default for Settings {
             silent_sections: Vec::new(),
             prospect_window: true,
             prospect_map_turns: false,
+            prospect_arrow: true,
         }
     }
 }
@@ -210,6 +219,7 @@ impl Settings {
                     floating_origin: legacy.floating_origin,
                     floating_compact: false,
                     prospect_origin: None,
+                    arrow_origin: None,
                 });
             }
         }

@@ -92,6 +92,11 @@ pub struct AppState {
     /// Search (trail id) whose prospecting window the user closed, by
     /// user id: not reopened until the next search.
     pub prospect_dismissed: HashMap<String, String>,
+    /// Open arrow overlays by user id (`crate::arrow_window`).
+    pub arrow_windows: HashMap<String, crate::arrow_window::Handle>,
+    /// Arrow overlays unlocked for moving (clickable); locked ones let
+    /// clicks through to the game.
+    pub arrow_unlocked: std::collections::HashSet<String>,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -132,6 +137,8 @@ impl AppState {
             floating_size: HashMap::new(),
             prospect_windows: HashMap::new(),
             prospect_dismissed: HashMap::new(),
+            arrow_windows: HashMap::new(),
+            arrow_unlocked: Default::default(),
             picking: false,
             query: String::new(),
             results: Vec::new(),

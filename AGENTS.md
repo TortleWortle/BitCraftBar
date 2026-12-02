@@ -200,7 +200,8 @@ cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
-(window on/off, map turns with the character; see Prospecting), the
+(window on/off, map turns with the character, arrow overlay; see
+Prospecting), the
 **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
@@ -532,6 +533,38 @@ to locate"), and the map:
   the normal arrow / dot) until a heading is known. Switched with the
   "north up" / "turns" label in the map's top-right corner or the main
   window checkbox.
+
+**Arrow overlay** (`src/arrow_window.rs`, user request: "just a big
+arrow that points in which direction you should walk … position this
+over my character … the number underneath for how far it is and an
+indication that you are on top of it"). One per character, opened /
+closed with the search like the prospecting window (setting
+`prospect_arrow`, default on; main window *Arrow overlay*). A
+transparent 150×180 window with no background: a thick arrow (dark
+outline, readable on any ground) and the distance in a dark pill under
+it (game units, like everywhere). Purple while far; **green** within the
+11-tile find radius (a ping should uncover the step; `Nearness::Close`);
+on top of the estimate (< 6 tiles, `Nearness::Here`) a **green target
+ring** and "here". "ping to locate" without an estimate.
+- **Click-through** while locked (`platform::set_click_through`: macOS
+  `ignoresMouseEvents`; Windows `WS_EX_LAYERED | WS_EX_TRANSPARENT`,
+  untested; Linux unsupported, it stays clickable), so it never blocks
+  clicks on the game. Opens locked. **Move** (prospecting window's
+  *Arrow* row) unlocks it: a frame and "Drag over your character"; drag
+  it, then **Lock**. Position saved per character (`arrow_origin`);
+  default: centered on the main display (where the character usually
+  is).
+- **Direction is relative to where the character is going** (user
+  request: "base it on the direction the character is going instead of
+  north"): up = the way they last moved (`prospecting::Heading`, same as
+  the map's arrow), so straight up = keep going, tilted = turn that way
+  (`Prospect::screen_angle` with `up` = heading, tested). North up only
+  until the character has moved. Standing still keeps the last walking
+  direction (turning in place doesn't change it; the relay has no
+  facing). A first version pointed north-up with a "Calibrate" button
+  (walk up the screen to set which world direction is up), since the
+  relay doesn't know the camera; replaced by this.
+- Not seen on screen yet (built and unit-tested only).
 - Not seen on screen yet (only built and unit-tested).
 
 ## Status rules
@@ -690,13 +723,16 @@ src/ui.rs          AppState (characters + settings + tray + popup + search)
                    and the Panel view (popup)
 src/main_window.rs Main window: character search, floating toggle, sounds
 src/floating.rs    Floating window (toggle, drag, saved position)
-src/prospect_window.rs  Prospecting window (auto open/close, minimap)
+src/prospect_window.rs  Prospecting window (auto open/close, minimap,
+                   arrow controls)
+src/arrow_window.rs  Arrow overlay over the character (click-through)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; notifications; label text
 src/platform.rs    Native bits GPUI lacks: tray DPI scale,
                    set window frame, global mouse state, no-activate /
-                   topmost, window drag (macOS AppKit / Win32)
+                   topmost, window drag, click-through (macOS AppKit /
+                   Win32)
 src/core/          No GPUI, no I/O (unit-tested):
   placeables.rs    Section categories, placeable stage (catalog rules),
                    PlaceableTracker (ready / needs-care notifications)
@@ -1250,7 +1286,8 @@ connection. Replaced by the relay (user request).
   `fishing`, `sifters`, `surveyors`, `other`; default none),
   `prospect_window` (open the prospecting window, default on),
   `prospect_map_turns` (its map turns with the character, default off),
-  per character `prospect_origin` (its position). The
+  `prospect_arrow` (arrow overlay, default on), per character
+  `prospect_origin` / `arrow_origin` (positions). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old
