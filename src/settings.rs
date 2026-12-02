@@ -36,6 +36,14 @@ pub struct Settings {
     /// Sections whose finished / ready notifications are off.
     #[serde(default)]
     pub silent_sections: Vec<String>,
+    /// Open the prospecting window while a character is prospecting
+    /// (user request; default on).
+    #[serde(default = "yes")]
+    pub prospect_window: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_dungeon_range() -> u32 {
@@ -66,6 +74,10 @@ pub struct CharacterSettings {
     /// Its floating window shows the compact layout.
     #[serde(default)]
     pub floating_compact: bool,
+    /// Its prospecting window's position (top-left, logical screen
+    /// coordinates), kept when the user moves it.
+    #[serde(default)]
+    pub prospect_origin: Option<(f32, f32)>,
 }
 
 /// The single-character format (before multiple characters): read once
@@ -165,6 +177,7 @@ impl Default for Settings {
             dungeon_hidden_tiers: Vec::new(),
             hidden_sections: Vec::new(),
             silent_sections: Vec::new(),
+            prospect_window: true,
         }
     }
 }
@@ -191,6 +204,7 @@ impl Settings {
                     floating_window: legacy.floating_window,
                     floating_origin: legacy.floating_origin,
                     floating_compact: false,
+                    prospect_origin: None,
                 });
             }
         }

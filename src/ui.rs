@@ -87,6 +87,11 @@ pub struct AppState {
     pub floating: HashMap<String, WindowHandle<crate::floating::FloatingWindow>>,
     /// Size each floating window was last set to (`floating::fit`).
     pub floating_size: HashMap<String, gpui::Size<Pixels>>,
+    /// Open prospecting windows by user id (`crate::prospect_window`).
+    pub prospect_windows: HashMap<String, crate::prospect_window::Handle>,
+    /// Search (trail id) whose prospecting window the user closed, by
+    /// user id: not reopened until the next search.
+    pub prospect_dismissed: HashMap<String, String>,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -125,6 +130,8 @@ impl AppState {
             main: None,
             floating: HashMap::new(),
             floating_size: HashMap::new(),
+            prospect_windows: HashMap::new(),
+            prospect_dismissed: HashMap::new(),
             picking: false,
             query: String::new(),
             results: Vec::new(),

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use crate::core::dungeons::{self, DungeonFilter, DungeonTracker};
 use crate::core::placeables::{self, Category, PlaceableTracker};
+use crate::core::prospecting::{self, Heading, Prospect};
 use crate::core::status::{HealthStatus, StatusMonitor};
 use crate::core::trackers::{
     ActivityCheck, Craft, CraftTracker, ExperienceTracker, PassiveCraftTracker, PlantTracker, SatiationTracker,
@@ -84,6 +85,13 @@ pub struct Model {
     food_descs: HashMap<i64, FoodBuffDesc>,
     /// The resource last hit (tree, ore, fish school, …).
     pub gather: Option<Gather>,
+    /// The current prospecting search (relay `prospecting_state`).
+    pub prospect: Option<Prospect>,
+    /// Direction the player last moved (prospecting window's arrow).
+    pub heading: Heading,
+    /// Last prospecting ping whose position was known (fills in for one
+    /// that isn't, same step: `prospecting::keep_located`).
+    located_ping: Option<Prospect>,
     /// Gather target whose death was handled (alerted or skipped).
     gather_dead_handled: Option<String>,
     gather_alert_at: Option<f64>,
@@ -153,6 +161,9 @@ impl Model {
             buffs: None,
             food_descs: HashMap::new(),
             gather: None,
+            prospect: None,
+            heading: Heading::default(),
+            located_ping: None,
             gather_dead_handled: None,
             gather_alert_at: None,
             seen_trades: None,
@@ -231,6 +242,27 @@ impl Model {
         craft_at.is_none_or(|t| gather.last_hit_at >= t).then_some(gather)
     }
 
+    /// The current search while it has steps left and was pinged in the
+    /// last 15 min, online (the prospecting window).
+    pub fn prospecting(&self) -> Option<&Prospect> {
+        self.prospect.as_ref().filter(|p| !self.is_offline && p.is_active(self.now))
+    }
+
+    /// The prospecting search, while it's the latest thing the player did
+    /// (pinged after the last gather hit and the last craft progress),
+    /// still has steps left and was pinged in the last 15 min. Online only.
+    pub fn active_prospect(&self) -> Option<&Prospect> {
+        let p = self.prospecting()?;
+        let gather_at = self.gather.as_ref().map(|g| g.last_hit_at);
+        let craft_at = self.crafts.last_worked.as_ref().and_then(|c| c.worked_at);
+        [gather_at, craft_at].into_iter().flatten().all(|t| p.pinged_at >= t).then_some(p)
+    }
+
+    /// Last overworld position in small tiles.
+    pub fn overworld_tiles(&self) -> Option<(f64, f64)> {
+        self.overworld
+    }
+
     /// Display name, or the entity id until it's known.
     pub fn name(&self) -> String {
         self.username.clone().unwrap_or_else(|| format!("Character {}", self.user_id))
@@ -275,6 +307,10 @@ impl Model {
                 }
                 self.health = player.as_ref().and_then(|p| p.health);
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
+                self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
+                if let Some(p) = self.prospect.as_mut() {
+                    prospecting::keep_located(p, &mut self.located_ping);
+                }
                 if let Some(position) = player.as_ref().and_then(|p| p.position) {
                     self.update_position(position, now);
                 }
@@ -395,6 +431,7 @@ impl Model {
         }
         if let Some(tiles) = position.overworld_tiles() {
             self.overworld = Some(tiles);
+            self.heading.update(tiles);
         }
         self.position = Some(position);
     }

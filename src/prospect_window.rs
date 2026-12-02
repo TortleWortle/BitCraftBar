@@ -1,0 +1,479 @@
+//! Prospecting window (user request): while a character is prospecting, a
+//! small always-on-top window with the distance and direction to the
+//! estimated next step and a top-down minimap (north up): the player with
+//! the direction they're moving, the area the step can be in, the
+//! estimate with the radius it's found within, and the steps found so far.
+//! Opens by itself on a ping (`sync`, every second) and closes when the
+//! search ends; ✕ hides it for the rest of that search. Movable; position
+//! saved per character.
+
+use std::cell::Cell;
+use std::f64::consts::PI;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Context, Entity, FontWeight, MouseButton, PathBuilder, Pixels, Point, Render,
+    Rgba, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle,
+    WindowKind, WindowOptions, canvas, div, point, prelude::*, px, rgb, size,
+};
+
+use crate::core::prospecting::{Area, FIND_RADIUS, Prospect};
+use crate::floating::PROSPECT_RGB;
+use crate::ui::{AppState, Theme};
+
+const WIDTH: f32 = 220.0;
+const PADDING: f32 = 12.0;
+const MAP_SIZE: f32 = WIDTH - 2.0 * PADDING;
+/// Room between the map's edge and the outermost thing drawn.
+const MAP_INSET: f32 = 8.0;
+/// The map shows at least this many small tiles around its center.
+const MIN_VIEW: f64 = 15.0;
+/// Scale bar lengths to pick from, in the game's coordinate units.
+const SCALE_STEPS: [f64; 9] = [2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
+/// Small tiles per game coordinate unit (`core::prospecting`).
+const MAP_UNIT: f64 = 3.0;
+const MARGIN: f32 = 16.0;
+
+pub type Handle = WindowHandle<ProspectWindow>;
+
+/// Open / close each character's window to match: open while it's
+/// prospecting (setting on, not dismissed for this search), closed
+/// otherwise or once the character is gone.
+pub fn sync(state: &Entity<AppState>, cx: &mut App) {
+    let (to_open, to_close) = {
+        let s = state.read(cx);
+        let mut to_open = Vec::new();
+        let mut to_close = Vec::new();
+        for m in &s.characters {
+            let trail = m.prospecting().map(|p| p.trail.clone());
+            let wanted = s.settings.prospect_window
+                && trail.as_ref().is_some_and(|t| s.prospect_dismissed.get(&m.user_id) != Some(t));
+            let open = s.prospect_windows.contains_key(&m.user_id);
+            if wanted && !open {
+                to_open.push(m.user_id.clone());
+            } else if !wanted && open {
+                to_close.push(m.user_id.clone());
+            }
+        }
+        to_close.extend(s.prospect_windows.keys().filter(|id| s.character(id).is_none()).cloned());
+        (to_open, to_close)
+    };
+    for user_id in to_close {
+        let handle = state.update(cx, |s, _| s.prospect_windows.remove(&user_id));
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+    for user_id in to_open {
+        open(state, &user_id, cx);
+    }
+}
+
+fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
+    let (saved, index, count) = {
+        let s = state.read(cx);
+        let index = s.settings.characters.iter().position(|c| c.user_id == user_id).unwrap_or(0);
+        (s.settings.character(user_id).and_then(|c| c.prospect_origin), index, s.settings.characters.len())
+    };
+    let origin = match saved {
+        Some((x, y)) if cx.displays().iter().any(|d| d.bounds().contains(&point(px(x), px(y)))) => point(px(x), px(y)),
+        // Default: top right, left of the floating windows' default spots.
+        _ => match cx.primary_display().map(|d| d.bounds()) {
+            Some(screen) => point(
+                screen.right() - px((260.0 + MARGIN) * count as f32 + (WIDTH + MARGIN) * (index as f32 + 1.0)),
+                screen.top() + px(40.0),
+            ),
+            None => point(px(100.0), px(100.0)),
+        },
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds {
+            origin,
+            size: size(px(WIDTH), px(320.0)),
+        }))),
+        titlebar: None,
+        // Never take focus from the game; on top like the floating window.
+        focus: false,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("bitcraft-tracker".into()),
+        ..Default::default()
+    };
+    let st = state.clone();
+    let id = user_id.to_string();
+    match cx.open_window(options, move |window, cx| {
+        crate::platform::make_overlay(window);
+        cx.new(|cx| ProspectWindow::new(st, id, window, cx))
+    }) {
+        Ok(handle) => state.update(cx, |s, _| {
+            s.prospect_windows.insert(user_id.to_string(), handle);
+        }),
+        Err(e) => eprintln!("failed to open prospecting window: {e}"),
+    }
+}
+
+pub struct ProspectWindow {
+    state: Entity<AppState>,
+    user_id: String,
+    save_task: Option<Task<()>>,
+    /// Size last fitted to the content (avoids resize loops); shared with
+    /// the prepaint callback, which can't update this view.
+    fitted: Rc<Cell<Option<gpui::Size<Pixels>>>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ProspectWindow {
+    fn new(state: Entity<AppState>, user_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            // Remember where the user moved it (debounced).
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let origin = window.bounds().origin;
+                let origin = (f32::from(origin.x), f32::from(origin.y));
+                let saved = this.state.read(cx).settings.character(&this.user_id).and_then(|c| c.prospect_origin);
+                if saved == Some(origin) {
+                    return;
+                }
+                let state = this.state.clone();
+                let user_id = this.user_id.clone();
+                this.save_task = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = state.update(cx, |s, _| {
+                        if let Some(c) = s.settings.character_mut(&user_id) {
+                            c.prospect_origin = Some(origin);
+                            s.settings.save();
+                        }
+                    });
+                }));
+            }),
+        ];
+        Self { state, user_id, save_task: None, fitted: Rc::default(), _subscriptions: subscriptions }
+    }
+}
+
+impl Render for ProspectWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut theme = Theme::for_appearance(window.appearance());
+        theme.bg.a = 0.94;
+        let state = self.state.read(cx);
+        // Search over or character removed: `sync` closes it.
+        let Some(m) = state.character(&self.user_id) else { return div().into_any_element() };
+        let Some(p) = m.prospecting().cloned() else { return div().into_any_element() };
+        let here = m.overworld_tiles();
+        let (distance, direction) = here.and_then(|h| p.distance_and_direction(h)).unwrap_or(("–".into(), ""));
+        // Several characters: say whose search it is.
+        let title = if state.characters.len() > 1 { format!("{} · {}", m.name(), p.short_name()) } else { p.short_name() };
+
+        let close_state = self.state.clone();
+        let close_id = self.user_id.clone();
+        let trail = p.trail.clone();
+        let close = div()
+            .id("close")
+            .px_1()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(theme.secondary)
+            .hover(move |s| s.bg(theme.hover))
+            .child("✕")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Hidden for the rest of this search; the next one opens it.
+            .on_click(move |_, window, cx| {
+                window.remove_window();
+                close_state.update(cx, |s, _| {
+                    s.prospect_windows.remove(&close_id);
+                    s.prospect_dismissed.insert(close_id.clone(), trail.clone());
+                });
+            });
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .window_control_area(WindowControlArea::Drag)
+            .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex_none().text_color(theme.secondary).child(format!("step {}", p.step_string())))
+            .child(close);
+        let distance_row = div()
+            .flex()
+            .items_baseline()
+            .gap_1p5()
+            .child(div().text_size(px(26.0)).font_weight(FontWeight::BOLD).child(distance))
+            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(direction))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_color(theme.secondary)
+                    .child(p.target_string().unwrap_or_else(|| "Ping to locate".into())),
+            );
+
+        let fitted = self.fitted.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(card) = bounds.first() else { return };
+                let wanted = size(px(WIDTH), card.size.height.ceil());
+                let current = fitted.get().unwrap_or(window.bounds().size);
+                if (wanted.height - current.height).abs() < px(1.0) {
+                    return;
+                }
+                fitted.set(Some(wanted));
+                crate::platform::set_window_frame(window, Bounds { origin: window.bounds().origin, size: wanted }, cx);
+            })
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p(px(PADDING))
+                    .bg(theme.bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded_lg()
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .cursor_move()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
+                    .child(header)
+                    .child(distance_row)
+                    .child(minimap(&p, here, m.heading.angle, theme)),
+            )
+            .into_any_element()
+    }
+}
+
+/// Top-down map, north up, centered on the player.
+fn minimap(p: &Prospect, here: Option<(f64, f64)>, heading: Option<f64>, theme: Theme) -> impl IntoElement {
+    let center = here.or(p.target).or(p.origin).or(p.found.last().copied());
+    let radius = center.map_or(MIN_VIEW, |c| view_radius(p, c));
+    // Pixels per small tile.
+    let scale = (MAP_SIZE / 2.0 - MAP_INSET) as f64 / radius;
+    let (bar_units, bar_px) = scale_bar(scale);
+    let earlier = p.earlier_ping;
+    let p = p.clone();
+    let map = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let Some(center) = center else { return };
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint_map(window, bounds, center, scale, &p, here, heading, theme);
+            });
+        },
+    )
+    .size_full();
+    let label = |text: String| div().text_size(px(10.0)).text_color(theme.secondary).child(text);
+    div()
+        .relative()
+        .w(px(MAP_SIZE))
+        .h(px(MAP_SIZE))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.track)
+        .child(map)
+        .child(div().absolute().top_0p5().left_0().right_0().flex().justify_center().child(label("N".into())))
+        .child(
+            div()
+                .absolute()
+                .bottom_1()
+                .left_1p5()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(label(format!("{bar_units}")))
+                .child(div().w(px(bar_px)).h(px(2.0)).bg(theme.secondary)),
+        )
+        // The area is from an earlier ping of this step (the last one's
+        // position isn't known): still valid, the step doesn't move.
+        .when(earlier, |d| d.child(div().absolute().bottom_1().right_1p5().child(label("earlier ping".into()))))
+}
+
+/// How far (small tiles) from the center the map has to show: the
+/// estimate with its find radius, the area's corners, the ping.
+fn view_radius(p: &Prospect, center: (f64, f64)) -> f64 {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    if let Some(a) = p.area() {
+        points.push(a.origin);
+        let (a0, a1) = a.angles;
+        for angle in [a0, (a0 + a1) / 2.0, a1] {
+            for r in [a.near, a.far] {
+                points.push((a.origin.0 + r * angle.cos(), a.origin.1 + r * angle.sin()));
+            }
+        }
+    }
+    // The last step found: where this leg of the route starts (and the
+    // only thing to show before a ping is placed).
+    points.extend(p.found.last().copied());
+    let mut furthest = p.target.map_or(0.0, |t| dist(center, t) + FIND_RADIUS);
+    for q in points {
+        furthest = furthest.max(dist(center, q));
+    }
+    (furthest * 1.05).max(MIN_VIEW)
+}
+
+fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The longest round length (game units) that fits in ~40% of the map.
+fn scale_bar(px_per_tile: f64) -> (f64, f32) {
+    let max_px = MAP_SIZE as f64 * 0.4;
+    let units = SCALE_STEPS.iter().copied().rev().find(|u| u * MAP_UNIT * px_per_tile <= max_px).unwrap_or(SCALE_STEPS[0]);
+    (units, (units * MAP_UNIT * px_per_tile) as f32)
+}
+
+fn with_alpha(mut c: Rgba, a: f32) -> Rgba {
+    c.a = a;
+    c
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_map(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    center: (f64, f64),
+    scale: f64,
+    p: &Prospect,
+    here: Option<(f64, f64)>,
+    heading: Option<f64>,
+    theme: Theme,
+) {
+    let mid = bounds.center();
+    // East = right, north = up.
+    let at = |(x, z): (f64, f64)| -> Point<Pixels> {
+        point(mid.x + px(((x - center.0) * scale) as f32), mid.y - px(((z - center.1) * scale) as f32))
+    };
+    let purple = rgb(PROSPECT_RGB);
+    let circle = |window: &mut Window, c: Point<Pixels>, r: f32, fill: Rgba, border: Rgba, width: f32| {
+        window.paint_quad(gpui::quad(
+            Bounds::centered_at(c, size(px(2.0 * r), px(2.0 * r))),
+            px(r),
+            fill,
+            px(width),
+            border,
+            BorderStyle::Solid,
+        ));
+    };
+    let line = |window: &mut Window, points: &[Point<Pixels>], color: Rgba, width: f32, dashed: bool| {
+        if points.len() < 2 {
+            return;
+        }
+        let mut b = PathBuilder::stroke(px(width));
+        if dashed {
+            b = b.dash_array(&[px(4.0), px(3.0)]);
+        }
+        b.move_to(points[0]);
+        for q in &points[1..] {
+            b.line_to(*q);
+        }
+        if let Ok(path) = b.build() {
+            window.paint_path(path, color);
+        }
+    };
+    let transparent = with_alpha(theme.bg, 0.0);
+
+    // Steps found so far: a faint trail.
+    let trail: Vec<Point<Pixels>> = p.found.iter().map(|&q| at(q)).collect();
+    line(window, &trail, with_alpha(theme.secondary, 0.5), 1.0, false);
+    for &q in &trail {
+        circle(window, q, 2.5, theme.secondary, transparent, 0.0);
+    }
+
+    // Where the step can be: an arc band from the ping, then the
+    // estimate with the radius it's uncovered within.
+    if let Some(area) = p.area() {
+        let band = area_polygon(&area).into_iter().map(at).collect::<Vec<_>>();
+        let mut b = PathBuilder::fill();
+        b.add_polygon(&band, true);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, with_alpha(purple, 0.28));
+        }
+        let mut outline = band.clone();
+        outline.push(band[0]);
+        line(window, &outline, with_alpha(purple, 0.7), 1.0, false);
+        // The ping position.
+        circle(window, at(area.origin), 3.0, transparent, theme.secondary, 1.5);
+    }
+    if let Some(target) = p.target {
+        let t = at(target);
+        if let Some(h) = here {
+            line(window, &[at(h), t], with_alpha(purple, 0.8), 1.5, true);
+        }
+        circle(window, t, (FIND_RADIUS * scale) as f32, with_alpha(purple, 0.12), with_alpha(purple, 0.8), 1.0);
+        circle(window, t, 3.5, purple, transparent, 0.0);
+    }
+
+    // The player: an arrow the way they last moved, a dot before that.
+    if let Some(h) = here {
+        let c = at(h);
+        match heading {
+            Some(angle) => {
+                let tip = |a: f64, r: f64| point(c.x + px((r * a.cos()) as f32), c.y - px((r * a.sin()) as f32));
+                let arrow = [tip(angle, 9.0), tip(angle + 2.5, 6.5), tip(angle + PI, 2.5), tip(angle - 2.5, 6.5)];
+                let mut b = PathBuilder::fill();
+                b.add_polygon(&arrow, true);
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, theme.text);
+                }
+            }
+            None => circle(window, c, 4.5, theme.text, theme.bg, 1.5),
+        }
+    }
+}
+
+/// The area's outline (small tiles): the far arc, then the near arc back
+/// (or the ping when it starts there).
+fn area_polygon(a: &Area) -> Vec<(f64, f64)> {
+    const STEPS: usize = 16;
+    let (a0, a1) = a.angles;
+    let arc = |r: f64| -> Vec<(f64, f64)> {
+        (0..=STEPS)
+            .map(|i| {
+                let angle = a0 + (a1 - a0) * i as f64 / STEPS as f64;
+                (a.origin.0 + r * angle.cos(), a.origin.1 + r * angle.sin())
+            })
+            .collect()
+    };
+    let mut points = arc(a.far);
+    if a.near > 0.0 {
+        points.extend(arc(a.near).into_iter().rev());
+    } else {
+        points.push(a.origin);
+    }
+    points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_fits_the_search() {
+        let p = Prospect {
+            origin: Some((0.0, 0.0)),
+            distance: 60.0,
+            angles: (0.0, 0.2),
+            target: Some((59.4, 6.0)),
+            ..Default::default()
+        };
+        // Standing at the ping: the far edge (65) is the furthest.
+        let r = view_radius(&p, (0.0, 0.0));
+        assert!(r >= 65.0 + 0.0 && r < 80.0, "{r}");
+        // Next to the estimate: the ping (60 back) sets it.
+        assert!(view_radius(&p, (59.0, 6.0)) >= 60.0);
+        // Nothing known: the minimum.
+        assert_eq!(view_radius(&Prospect::default(), (0.0, 0.0)), MIN_VIEW);
+        // Scale bar fits in 40% of the map.
+        let (units, w) = scale_bar((MAP_SIZE / 2.0 - MAP_INSET) as f64 / r);
+        assert!(w as f64 <= MAP_SIZE as f64 * 0.4 && units >= 5.0, "{units} {w}");
+        // The band: far arc + near arc back.
+        assert_eq!(area_polygon(&p.area().unwrap()).len(), 34);
+    }
+}

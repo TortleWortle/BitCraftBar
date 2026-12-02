@@ -6,7 +6,7 @@
 //! SpacetimeDB v1 JSON (`v1.json.spacetimedb`). See AGENTS.md "SpacetimeDB
 //! relay" for tables, column indices and quirks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,12 +17,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
 use crate::core::placeables::{self, Category, Interaction, Placeable};
+use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
 use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
     CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
-    RawBuff, TradeOffer, now,
+    OVERWORLD, RawBuff, TradeOffer, now,
 };
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -147,6 +148,9 @@ fn crafted_item_id(recipe: &[Value]) -> Option<i64> {
 /// up from the next one.
 const STABLE_QUERY: u32 = 1;
 
+/// Positions kept for finding where a prospecting ping was made.
+const POSITIONS_KEPT: usize = 64;
+
 struct Feed {
     user: String,
     store: Store,
@@ -165,6 +169,9 @@ struct Feed {
     stage_seen: HashMap<String, (i64, Option<f64>)>,
     /// Last gather target seen alive (kept with health 0 once it's gone).
     last_gather: Option<Gather>,
+    /// Recent overworld positions (movement time, x, z in small tiles),
+    /// oldest first: where the player stood at a prospecting ping.
+    positions: VecDeque<(f64, f64, f64)>,
 }
 
 impl Feed {
@@ -180,6 +187,7 @@ impl Feed {
             growing_ids: HashSet::new(),
             stage_seen: HashMap::new(),
             last_gather: None,
+            positions: VecDeque::new(),
         }
     }
 
@@ -218,6 +226,12 @@ impl Feed {
         q.push(format!("SELECT * FROM stamina_state WHERE entity_id = {u}"));
         q.push(format!("SELECT * FROM satiation_state WHERE entity_id = {u}"));
         q.push(format!("SELECT * FROM player_username_state WHERE entity_id = {u}"));
+        // Prospecting: the current search (distance + pointer angle to the
+        // next step at the last ping) and its name.
+        q.push(format!("SELECT * FROM prospecting_state WHERE entity_id = {u}"));
+        q.push(format!("SELECT prospecting_desc.* FROM prospecting_desc JOIN prospecting_state ON prospecting_desc.id = prospecting_state.prospecting_id WHERE prospecting_state.entity_id = {u}"));
+        // Steps of the search already uncovered (prospecting window's map).
+        q.push(format!("SELECT crumb_trail_exposed_state.* FROM crumb_trail_exposed_state JOIN prospecting_state ON crumb_trail_exposed_state.crumb_trail_entity_id = prospecting_state.crumb_trail_entity_id WHERE prospecting_state.entity_id = {u}"));
         // Gather target (last resource hit): health, type, in-game timer.
         // The joins follow the target, so they only ever hold its rows.
         q.push(format!("SELECT * FROM extract_outcome_state WHERE entity_id = {u}"));
@@ -485,6 +499,77 @@ impl Feed {
     fn position(&self) -> Option<Position> {
         let row = self.store.rows("mobile_entity_state").next()?;
         Some(Position { x: row.get(3).and_then(int)?, z: row.get(4).and_then(int)?, dimension: row.get(7).and_then(int)? })
+    }
+
+    /// Remembers the current position with the time the player last moved
+    /// (`mobile_entity_state.timestamp`, column 2, ms), overworld only.
+    fn record_position(&mut self) {
+        let Some(row) = self.store.rows("mobile_entity_state").next() else { return };
+        let (Some(at), Some(x), Some(z)) = (row.get(2).and_then(int), row.get(3).and_then(int), row.get(4).and_then(int)) else {
+            return;
+        };
+        if row.get(7).and_then(int) != Some(OVERWORLD) {
+            return;
+        }
+        let entry = (at as f64 / 1000.0, x as f64 / 1000.0, z as f64 / 1000.0);
+        if self.positions.back() != Some(&entry) {
+            self.positions.push_back(entry);
+            if self.positions.len() > POSITIONS_KEPT {
+                self.positions.pop_front();
+            }
+        }
+    }
+
+    /// The current search (user request: estimated location of the next
+    /// step; see `core::prospecting`). `prospecting_state` = [entity_id,
+    /// prospecting_id, crumb_trail_entity_id, completed_steps,
+    /// ongoing_step, total_steps, next_crumb_angle [radians],
+    /// last_prospection_timestamp, contribution, to_next_node (distance,
+    /// small tiles)], name from `prospecting_desc` (column 1). The estimate
+    /// starts where the player stood at the ping: the last position whose
+    /// movement time isn't after it.
+    fn prospect(&mut self) -> Option<Prospect> {
+        self.record_position();
+        let row = self.store.rows("prospecting_state").next()?;
+        let pinged_at = row.get(7).and_then(date)?;
+        let name = row
+            .get(1)
+            .and_then(int)
+            .and_then(|id| self.store.get("prospecting_desc", &id.to_string()))
+            .and_then(|d| d.get(1)?.as_str().map(str::to_string))
+            .unwrap_or_else(|| "Prospecting".into());
+        let angles: Vec<f64> = row.get(6)?.as_array()?.iter().filter_map(Value::as_f64).collect();
+        let distance = row.get(9).and_then(Value::as_f64)?;
+        let origin = self.positions.iter().rev().find(|(at, _, _)| *at <= pinged_at + 0.5).map(|&(_, x, z)| (x, z));
+        let target = origin.and_then(|o| prospecting::estimate(o, distance, &angles));
+        let trail = row.get(2).map(key)?;
+        // `crumb_trail_exposed_state` = [crumb_trail_entity_id,
+        // exposed_locations [{x, z, dimension}], exposed_herd_entity_id]
+        // (small tiles; locations are arrays in both reply shapes).
+        let found = self
+            .store
+            .get("crumb_trail_exposed_state", &trail)
+            .and_then(|r| r.get(1)?.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|l| {
+                let l = l.as_array()?;
+                Some((l.first()?.as_f64()?, l.get(1)?.as_f64()?))
+            })
+            .collect();
+        Some(Prospect {
+            trail,
+            name,
+            completed: row.get(3).and_then(int)?,
+            total: row.get(5).and_then(int)?,
+            pinged_at,
+            origin,
+            distance,
+            angles: prospecting::angle_range(&angles).unwrap_or_default(),
+            target,
+            found,
+            earlier_ping: false,
+        })
     }
 
     /// `experience_state` = [entity_id, experience_stacks [[skill_id,
@@ -885,6 +970,7 @@ pub struct RegionData {
     pub satiation: Option<f64>,
     pub username: Option<String>,
     pub gather: Option<Gather>,
+    pub prospect: Option<Prospect>,
     pub trades: Vec<TradeOffer>,
     /// Filled orders at this region's markets.
     pub market: Option<MarketCollect>,
@@ -1039,6 +1125,7 @@ async fn session(
                     satiation: feed.satiation(),
                     username: feed.username(),
                     gather: feed.gather(),
+                    prospect: feed.prospect(),
                     trades: feed.trade_offers(),
                     market: feed.market(region),
                     escaped_fish: feed.escaped_fish(),
@@ -1168,6 +1255,61 @@ mod tests {
                 ends_at: Some(1795970773.781186),
             }]
         );
+    }
+
+    #[test]
+    fn prospect_from_the_ping_position() {
+        let mut feed = Feed::new("7".into());
+        // Live shapes (region 18): standing still since before the ping.
+        feed.store.apply(&[
+            update("mobile_entity_state", &[], &[
+                r#"{"entity_id": 7, "chunk_index": 1, "timestamp": 1796151599742, "location_x": 17907510, "location_z": 24598066, "destination_x": 17907510, "destination_z": 24598066, "dimension": 1, "is_walking": false}"#,
+            ]),
+            update("prospecting_state", &[], &[
+                r#"{"entity_id": 7, "prospecting_id": 126942728, "crumb_trail_entity_id": 9, "completed_steps": 0, "ongoing_step": 0, "total_steps": 11, "next_crumb_angle": [-2.7807488, -2.5668578], "last_prospection_timestamp": {"__timestamp_micros_since_unix_epoch__": 1796151618414053}, "contribution": 0, "to_next_node": 61.543}"#,
+            ]),
+            update("prospecting_desc", &[], &[r#"{"id": 126942728, "name": "Argent Ore Prospecting"}"#]),
+        ]);
+        let p = feed.prospect().unwrap();
+        assert_eq!((p.short_name().as_str(), p.completed, p.total, p.trail.as_str()), ("Argent Ore", 0, 11, "9"));
+        assert!(p.found.is_empty());
+        assert_eq!(p.target_string().as_deref(), Some("N 8190 E 5951"));
+        // Walked off, then pinged again (step found): the estimate starts
+        // where the player stood at that ping, not where they are now.
+        feed.store.apply(&[update(
+            "mobile_entity_state",
+            &["[7, 1, 1796151599742, 17907510, 24598066, 17907510, 24598066, 1, false]"],
+            &["[7, 1, 1796151640000, 17853000, 24570000, 17853000, 24570000, 1, false]"],
+        )]);
+        feed.prospect();
+        feed.store.apply(&[update(
+            "mobile_entity_state",
+            &["[7, 1, 1796151640000, 17853000, 24570000, 17853000, 24570000, 1, false]"],
+            &["[7, 1, 1796151660000, 17800000, 24500000, 17800000, 24500000, 1, true]"],
+        )]);
+        feed.store.apply(&[update(
+            "prospecting_state",
+            &[],
+            &["[7, 126942728, 9, 1, 1, 11, [0.0], [1796151650000000], 3, 30.0]"],
+        )]);
+        feed.store.apply(&[update(
+            "crumb_trail_exposed_state",
+            &[],
+            &[r#"{"crumb_trail_entity_id": 9, "exposed_locations": [[17853, 24570, 1]], "exposed_herd_entity_id": 0}"#],
+        )]);
+        let p = feed.prospect().unwrap();
+        assert_eq!(p.completed, 1);
+        assert_eq!(p.found, vec![(17853.0, 24570.0)]);
+        assert_eq!(p.origin, Some((17853.0, 24570.0)));
+        let (x, z) = p.target.unwrap();
+        assert!((x - 17883.0).abs() < 0.01 && (z - 24570.0).abs() < 0.01, "{x}, {z}");
+        // Pinged before the first known position: unknown.
+        let mut fresh = Feed::new("7".into());
+        fresh.store.apply(&[
+            update("mobile_entity_state", &[], &["[7, 1, 1796151660000, 17800000, 24500000, 17800000, 24500000, 1, false]"]),
+            update("prospecting_state", &[], &["[7, 126942728, 9, 1, 1, 11, [0.0], [1796151650000000], 3, 30.0]"]),
+        ]);
+        assert_eq!(fresh.prospect().unwrap().target, None);
     }
 
     #[test]

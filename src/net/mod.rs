@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::core::placeables::Placeable;
+use crate::core::prospecting::Prospect;
 use crate::core::types::{
     CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
     TradeOffer,
@@ -104,6 +105,8 @@ pub struct RelayPlayer {
     pub position: Option<Position>,
     /// The resource last hit (`extract_outcome_state` target).
     pub gather: Option<Gather>,
+    /// The current prospecting search, with the next step's estimate.
+    pub prospect: Option<Prospect>,
 }
 
 pub enum Outgoing {
@@ -319,6 +322,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 health: d.health,
                 position: d.position,
                 gather: d.gather.clone(),
+                prospect: d.prospect.clone(),
             })
         });
         if player_info != last_player {

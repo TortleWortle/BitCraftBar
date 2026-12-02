@@ -393,9 +393,31 @@ enum Work {
     Craft(Craft),
     /// name, (fraction, "39%" / time left), "1,155 / 3,000" for health.
     Gather(String, (f64, String), Option<String>),
+    /// Prospecting (user request): the search, "21 SW" from here to the
+    /// estimated next step, steps done, and the estimate "N 8190 E 5951".
+    Prospect { name: String, step: String, heading: Option<String>, fraction: f64, inside: String },
+}
+
+/// Prospecting bar (purple: not a resource or a craft).
+pub(crate) const PROSPECT_RGB: u32 = 0xa678d6;
+
+fn prospect_work(m: &Model) -> Option<Work> {
+    let p = m.active_prospect()?;
+    Some(Work::Prospect {
+        name: p.short_name(),
+        step: p.step_string(),
+        heading: m.overworld_tiles().and_then(|from| p.heading_string(from)),
+        fraction: p.fraction(),
+        // Unknown while the ping's position is (pinged before the app
+        // started, then moved): the next ping fixes it.
+        inside: p.target_string().unwrap_or_else(|| "Ping to locate".into()),
+    })
 }
 
 fn current_work(m: &Model) -> Option<Work> {
+    if let Some(p) = prospect_work(m) {
+        return Some(p);
+    }
     if let Some(g) = m.active_gather()
         && let Some(bar) = g.bar(m.now)
     {
@@ -423,10 +445,11 @@ pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
     let now = m.now;
     let shown = shown_report(m);
     let skill = (!m.is_offline).then(|| m.experience.last_skill_name()).flatten();
-    let (craft, gather) = match current_work(m) {
-        Some(Work::Craft(c)) => (Some(c), None),
-        Some(Work::Gather(name, bar, inside)) => (None, Some((name, bar, inside))),
-        None => (None, None),
+    let (craft, gather, prospect) = match current_work(m) {
+        Some(Work::Craft(c)) => (Some(c), None, None),
+        Some(Work::Gather(name, bar, inside)) => (None, Some((name, bar, inside)), None),
+        Some(p @ Work::Prospect { .. }) => (None, None, Some(p)),
+        None => (None, None, None),
     };
     div()
         .flex()
@@ -484,6 +507,24 @@ pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
                         .children(right.map(|r| div().flex_none().child(r))),
                 )
                 .child(div().flex().child(labeled_bar(fraction, gpui::rgb(crate::ui::GATHER_RGB), inside, theme.text, theme)))
+        }))
+        .children(prospect.and_then(|p| {
+            let Work::Prospect { name, step, heading, fraction, inside } = p else { return None };
+            // "Argent Ore · 1/11    21 SW", the estimate inside the bar.
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().flex_1().child(format!("{name} · {step}")))
+                            .children(heading.map(|h| div().flex_none().child(h))),
+                    )
+                    .child(div().flex().child(labeled_bar(fraction, gpui::rgb(PROSPECT_RGB), inside, theme.text, theme))),
+            )
         }))
 }
 
@@ -1082,6 +1123,12 @@ fn compact_bars(m: &Model, shown: Option<Report>, theme: Theme) -> impl IntoElem
             };
             let bar = labeled_bar(fraction, gpui::rgb(crate::ui::GATHER_RGB), inside, theme.text, theme).into_any_element();
             cell(name, theme.text, right, bar).into_any_element()
+        }
+        Some(Work::Prospect { name, step: _, heading, fraction, inside }) => {
+            // Narrow: the step count goes in the bar's fill, "21 SW" next
+            // to the name, the estimate inside.
+            let bar = labeled_bar(fraction, gpui::rgb(PROSPECT_RGB), inside, theme.text, theme).into_any_element();
+            cell(name, theme.text, heading, bar).into_any_element()
         }
         None => div()
             .flex_1()

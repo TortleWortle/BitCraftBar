@@ -199,7 +199,8 @@ invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
-*Show* and a *Notify* checkbox), the **escaped fish** alert toggles (see
+*Show* and a *Notify* checkbox), the **Prospecting** window checkbox
+(see Prospecting), the **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
 5,000 small hex tiles, or **Global**; `dungeons::RANGES`, saved as
@@ -261,7 +262,11 @@ the default. Never takes focus. Content:
   craft, the gather target (same rule as the popup's Gathering section):
   name + health %, and a 16px green `labeled_bar` with `health / max`
   inside (user request, like stamina/health/food; a fishing timer shows
-  its time left inside instead); hidden offline;
+  its time left inside instead); or, while **prospecting** (see
+  Prospecting) and pinged after the last gather hit / craft progress:
+  "Argent Ore · 1/11" with "21 SW" on the right and a purple bar (steps
+  done) with the estimated next step inside ("N 8190 E 5951"); hidden
+  offline;
 - bars (16px, value centered **inside** the bar, user request;
   `info::labeled_bar`): stamina (`current / max`, popup colors),
   **health** (relay `health_state`, max = stats value 0; pink, orange at
@@ -304,8 +309,9 @@ its top-left corner):
   stays visible offline.
 - stamina bar (left) and the current work (right) side by side, each with
   a small label line above a 16px `labeled_bar`: the craft (name,
-  percent, blue bar) or the gather target (same rules as the normal
-  layout); the status message when there's neither. Offline: just the
+  percent, blue bar), the gather target or prospecting (same rules as the
+  normal layout; prospecting: name + "21 SW", the estimate inside, no
+  step count, too narrow); the status message when there's none. Offline: just the
   status message ("Player offline").
 - one **column per shown section** (see Placeables), **3 per row**
   (user request, `COMPACT_COLUMNS`; vertical dividers inside a row, a
@@ -436,6 +442,88 @@ ones, animals needing care; `NotificationKind::Section`, filtered in
 `AppState::flush`). Saved
 as lists of what's off (`hidden_sections`, `silent_sections`, by
 `Category::key`) so new sections start on.
+
+## Prospecting
+
+User request: "show the estimated location" of the next prospecting step.
+`src/core/prospecting.rs`, shown as the current work (see Floating window).
+
+- **What the relay has**: `prospecting_state` (public, the player's row,
+  moves with the player like buffs) is updated on **every ping**:
+  steps completed / total, `next_crumb_angle` (the pointer: an angle
+  range in radians, `atan2(z, x)`, 0 = east, π/2 = north; one angle for
+  searches without a range, e.g. magnetic ones, unverified) and
+  `to_next_node` (distance in small tiles). Both are measured **from
+  where the player stood when pinging**, not from the last step. The step
+  locations themselves (`crumb_trail_state`, also the prize) are
+  **private**; `crumb_trail_exposed_state` only has steps already found.
+- **Estimate** (`prospecting::estimate`): ping position + distance along
+  the middle of the angle range. Checked live against 11 steps other
+  players uncovered (5 kinds of search, several regions): 1.4–5.2 small
+  tiles off; a step is found within 10–12 tiles. The given distance is a
+  little noisy (±4), the angle range always contained the step. Not
+  verified for single-angle searches.
+- **Ping position** (`Feed::prospect`): the feed keeps the last 64
+  overworld positions with `mobile_entity_state.timestamp` (when the
+  player last moved) and takes the last one not after the ping. At app
+  start only the current position is known: valid if the player hasn't
+  moved since the ping, else unknown. The history is per region feed,
+  so a reconnect or a region change also loses it.
+- **Earlier pings fill in** (user request: keep showing the scan area
+  instead of "Ping to locate"; `prospecting::keep_located`, kept by the
+  model): every ping of the same step still bounds where that step is
+  (it doesn't move), so when the last ping can't be placed, the last one
+  that could (same trail, same step) is shown, marked "earlier ping" on
+  the map. Only "Ping to locate" when no ping of the current step was
+  placed since the app started (app started mid-step after moving).
+- **Shown** (`Model::active_prospect`): steps left, pinged in the last
+  15 min (`STALE_AFTER`; whether the row is deleted when a search is
+  abandoned or finished is unverified), more recent than the last gather
+  hit and craft progress, online. Distance / direction ("21 SW", "here"
+  within 6 tiles) from the live position, so it updates while walking.
+- **Coordinates** like the game shows them: **N = z / 3, E = x / 3**
+  (small tiles; matched to the game's "N 8199 E 5969" at x 17,907.5,
+  z 24,598.1), also the unit of the shown distance.
+- Name shortened (`Prospect::short_name`): "Argent Ore Prospecting" →
+  "Argent Ore", "Search for the Ancient Cargo Hold" → "Ancient Cargo
+  Hold", "Magnetic Search for Umbracite" → "Umbracite".
+- No notification (not asked for).
+
+**Prospecting window** (`src/prospect_window.rs`, user request: "show
+the distance and direction in a separate new floating window", plus "a
+top-down minimap with the direction [I'm facing] and area overlay where
+it could be"). One per character, 220px, always on top / no focus /
+movable like the floating window; position saved per character
+(`prospect_origin`). **Opens by itself** while the character is
+prospecting (`Model::prospecting`: steps left, pinged in the last 15
+min, online; unlike the floating window's row it doesn't care about
+gathering in between) and closes when that ends (`prospect_window::sync`,
+on the 1s tick). ✕ hides it for the rest of that search
+(`AppState::prospect_dismissed`, by trail id). Setting: main window
+*Prospecting* checkbox (`prospect_window`, default on). Content: search
+name (character name first when several are tracked), "step 1/11", the
+distance + direction big ("21 SW"), the estimate's coordinates (or "Ping
+to locate"), and the map:
+- **North up, centered on the player**, zoomed to fit the area, the
+  estimate and the **last step found** (so the route shows even without
+  a placed ping; at least 15 tiles around; `view_radius`), scale bar in
+  game units, "N" at the top.
+- **Area** (`Prospect::area`): the band `distance ± 5` tiles from the
+  ping (`DISTANCE_SLACK`, from the live check) within the pointer's angle
+  range (single-angle searches ±0.1 rad), purple; the ping as a ring.
+- **Estimate**: purple dot with the 11-tile find radius
+  (`FIND_RADIUS`, catalog `bread_crumb_radius` 10–12) and a dashed line
+  from the player.
+- **Steps found** so far (relay `crumb_trail_exposed_state`): gray dots
+  and trail.
+- **Player arrow** = the direction **moved last**
+  (`prospecting::Heading`: position changes of ≥ 0.75 tiles; kept while
+  standing). The relay has **no facing or camera direction** (checked
+  every table's columns: `mobile_entity_state` only has location,
+  destination, `is_walking`), so this is the closest; a dot until the
+  player moves. North-up rather than heading-up because the heading is
+  only known while walking and the game's camera can rotate.
+- Not seen on screen yet (only built and unit-tested).
 
 ## Status rules
 
@@ -593,6 +681,7 @@ src/ui.rs          AppState (characters + settings + tray + popup + search)
                    and the Panel view (popup)
 src/main_window.rs Main window: character search, floating toggle, sounds
 src/floating.rs    Floating window (toggle, drag, saved position)
+src/prospect_window.rs  Prospecting window (auto open/close, minimap)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; notifications; label text
@@ -602,6 +691,8 @@ src/platform.rs    Native bits GPUI lacks: tray DPI scale,
 src/core/          No GPUI, no I/O (unit-tested):
   placeables.rs    Section categories, placeable stage (catalog rules),
                    PlaceableTracker (ready / needs-care notifications)
+  prospecting.rs   Next prospecting step estimate, search area,
+                   movement heading, game coordinates
   dungeons.rs      DungeonTracker (respawn detection) + DungeonFilter
                    (range / global, hidden tiers)
   status.rs        HealthStatus (healthy < warning < alert) + StatusMonitor
@@ -620,7 +711,7 @@ src/net/           Background Tokio runtime ("network" thread):
                    satiation, crafts, passive crafts, plants, food,
                    stats, health, position, online, username,
                    trade offers, market orders to collect, escaped fish,
-                   dungeons
+                   dungeons, prospecting
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -734,7 +825,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
@@ -942,6 +1033,14 @@ game token was rejected: account risk, and the relay has the same data.
   row; owners are set. Crops (`Feed::plants`) skip tagged placeables:
   before, a "Growing Sagi Bird" or "Growing Tropical Coconut Tree" would
   have counted as a growing crop.
+- **Prospecting** (`Feed::prospect`, player region, see Prospecting):
+  `prospecting_state WHERE entity_id = <player>` = [entity_id,
+  prospecting_id, crumb_trail_entity_id, completed_steps, ongoing_step,
+  total_steps, next_crumb_angle [f32], last_prospection_timestamp,
+  contribution, to_next_node], joined to `prospecting_desc` (name,
+  column 1; the catalog also has step count / spacing / radius ranges)
+  and `crumb_trail_exposed_state` (steps found, by trail id).
+  Private: `crumb_trail_state`, `staged_prospecting_desc`.
 - **Trade offers** (`Feed::trade_offers`, fixed query, all regions,
   merged by id): `trade_session_state WHERE acceptor_entity_id = <player>`
   = [entity_id, status (0 sessionOffered, 1 sessionAccepted,
@@ -1139,7 +1238,9 @@ connection. Replaced by the relay (user request).
   default 10), `dungeon_hidden_tiers` (default none), `hidden_sections` /
   `silent_sections` (floating window sections not shown / not notifying,
   by key: `plants`, `crafts`, `passive`, `trees`, `animals`, `traps`,
-  `fishing`, `sifters`, `surveyors`, `other`; default none). The
+  `fishing`, `sifters`, `surveyors`, `other`; default none),
+  `prospect_window` (open the prospecting window, default on), per
+  character `prospect_origin` (its position). The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

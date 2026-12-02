@@ -3,6 +3,7 @@
 pub mod badges;
 pub mod dungeons;
 pub mod placeables;
+pub mod prospecting;
 pub mod skill;
 pub mod status;
 pub mod trackers;

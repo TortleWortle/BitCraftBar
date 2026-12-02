@@ -1060,7 +1060,7 @@ mod tests {
         let mut t = 0.0;
         let mut p = 0;
         let mut s = 20.0;
-        let mut act = |crafts: &mut CraftTracker, stamina: &mut StaminaTracker, t: &mut f64, p: &mut i64, s: &mut f64| {
+        let act = |crafts: &mut CraftTracker, stamina: &mut StaminaTracker, t: &mut f64, p: &mut i64, s: &mut f64| {
             *t += 2.0;
             *p += 10;
             *s -= 1.0;
