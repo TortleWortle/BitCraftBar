@@ -1104,7 +1104,8 @@ game token was rejected: account risk, and the relay has the same data.
   `resource_growth_recipe_desc` = [id, resource_id, time [min, max],
   grown_resource_id, …]. A used-up resource's rows disappear
   (`resource_depleted_event` isn't replicated). `player_action_state`
-  isn't used (see Known limitations).
+  isn't used for the gather bar (see Known limitations), only to find
+  crafts you help with (below).
 - **Active crafts** (`Feed::crafts`): `progressive_action_state` (owner
   filter) = [entity_id, building_entity_id, function_type, progress,
   recipe_id, craft_count, last_crit_outcome, owner, lock_expiration,
@@ -1113,6 +1114,31 @@ game token was rejected: account risk, and the relay has the same data.
   recipe → `item_desc`, building via `building_state` → `building_desc`.
   Crafts whose recipe hasn't arrived yet are skipped (total 0 would look
   finished). Progress changes arrive live and count as "last progressed".
+- **Crafts you help with** (`Feed::update_helped`, user request: "in
+  this game you can help other people with their crafts", and the finish
+  alert and progress bar should work for those too). The fixed set only
+  has the character's **own** crafts (`owner_entity_id`), and
+  `progressive_action_state` doesn't say who works on it; craft events
+  (`craft_event`, `craft_completed_event`) would, but subscribing to
+  event tables needs websocket **v2** (refused on v1 JSON). So:
+  `player_action_state WHERE entity_id = <player>` (fixed; one row per
+  layer) keeps the **last action's target and recipe even after it
+  ends** (seen live); for crafting, **target = the building**. For each
+  action in the last 30 min (`HELPED_KEEP`) a lookup
+  `progressive_action_state WHERE building_entity_id = <target>` lists
+  every craft there; one with the action's recipe owned by someone else
+  is **helped** (unless the player has a craft of that recipe there:
+  then the action was on theirs; the relay can't tell them apart), and
+  followed by id (`progressive_action_state WHERE entity_id = …`, plus
+  its recipe, `building_state` and `location_state` lookups) until 30
+  min after the player's last action on it. From then on it's a normal
+  craft (list, badges, progress bar, own-progress rule, "Craft finished"
+  alert), including when the owner finishes it while you're away. It
+  shows up with the player's first action on it, so an action that
+  finishes a craft not seen before isn't an alert (already finished when
+  first seen). A restart only finds it again from an action in the last
+  30 min. `start_time` was ms in every row seen lately (µs in some
+  earlier ones; both handled).
 - Tables used (column indices in `relay.rs`): `passive_craft_state`
   (entity, owner, recipe_id, building_entity_id, timestamp, status
   Queued/Processing/Complete, slot), `crafting_recipe_desc` (name,

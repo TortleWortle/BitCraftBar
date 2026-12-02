@@ -151,6 +151,11 @@ const STABLE_QUERY: u32 = 1;
 /// Positions kept for finding where a prospecting ping was made.
 const POSITIONS_KEPT: usize = 64;
 
+/// Another player's craft the character worked on stays tracked this long
+/// after their last action on it (user request: alerts and the progress
+/// bar for crafts you help with).
+const HELPED_KEEP: f64 = 30.0 * 60.0;
+
 struct Feed {
     user: String,
     store: Store,
@@ -172,6 +177,9 @@ struct Feed {
     /// Recent overworld positions (movement time, x, z in small tiles),
     /// oldest first: where the player stood at a prospecting ping.
     positions: VecDeque<(f64, f64, f64)>,
+    /// Other players' crafts the character worked on: craft entity id →
+    /// their last action on it (see [`Feed::update_helped`]).
+    helped: HashMap<String, f64>,
 }
 
 impl Feed {
@@ -188,6 +196,7 @@ impl Feed {
             stage_seen: HashMap::new(),
             last_gather: None,
             positions: VecDeque::new(),
+            helped: HashMap::new(),
         }
     }
 
@@ -203,6 +212,10 @@ impl Feed {
             format!("SELECT location_state.* FROM location_state JOIN passive_craft_state ON location_state.entity_id = passive_craft_state.building_entity_id WHERE passive_craft_state.owner_entity_id = {u}"),
             // Active crafts (progress, recipe, count, building).
             format!("SELECT * FROM progressive_action_state WHERE owner_entity_id = {u}"),
+            // The player's current / last action per layer (crafting:
+            // target = building, recipe): finds crafts of other players
+            // they help with.
+            format!("SELECT * FROM player_action_state WHERE entity_id = {u}"),
             format!("SELECT crafting_recipe_desc.* FROM crafting_recipe_desc JOIN progressive_action_state ON crafting_recipe_desc.id = progressive_action_state.recipe_id WHERE progressive_action_state.owner_entity_id = {u}"),
             format!("SELECT building_state.* FROM building_state JOIN progressive_action_state ON building_state.entity_id = progressive_action_state.building_entity_id WHERE progressive_action_state.owner_entity_id = {u}"),
             format!("SELECT location_state.* FROM location_state JOIN progressive_action_state ON location_state.entity_id = progressive_action_state.building_entity_id WHERE progressive_action_state.owner_entity_id = {u}"),
@@ -270,9 +283,28 @@ impl Feed {
         for id in self.store.rows("building_state").filter_map(|r| r.get(3).and_then(int)) {
             q.insert(format!("SELECT * FROM building_desc WHERE id = {id}"));
         }
+        // Crafts at the building the player acts on (another player's
+        // craft they help with), and the ones found that way: the craft,
+        // its recipe, building and position (the fixed set only has the
+        // character's own).
+        for (building, _, _) in self.recent_actions() {
+            q.insert(format!("SELECT * FROM progressive_action_state WHERE building_entity_id = {building}"));
+        }
+        for id in self.helped.keys() {
+            q.insert(format!("SELECT * FROM progressive_action_state WHERE entity_id = {id}"));
+            if let Some(row) = self.store.get("progressive_action_state", id) {
+                if let Some(recipe) = row.get(4).and_then(int) {
+                    q.insert(format!("SELECT * FROM crafting_recipe_desc WHERE id = {recipe}"));
+                }
+                if let Some(building) = row.get(1).and_then(int) {
+                    q.insert(format!("SELECT * FROM building_state WHERE entity_id = {building}"));
+                    q.insert(format!("SELECT * FROM location_state WHERE entity_id = {building}"));
+                }
+            }
+        }
         // Claim names of the crafting buildings (3-table joins are
         // refused, so a lookup per claim). Not the dungeons' buildings.
-        let active = self.store.rows("progressive_action_state").filter_map(|r| r.get(1));
+        let active = self.tracked_crafts().filter_map(|r| r.get(1));
         let passive = self.store.rows("passive_craft_state").filter_map(|r| r.get(3));
         let buildings: HashSet<String> = active.chain(passive).map(key).collect();
         for b in buildings {
@@ -310,6 +342,70 @@ impl Feed {
         q
     }
 
+    /// The player's actions in the last [`HELPED_KEEP`]:
+    /// `player_action_state` = [auto_id, chunk_index, entity_id,
+    /// start_time, duration, target (option), recipe_id (option),
+    /// action_type, layer, …] → (target, recipe, start in seconds). The row
+    /// keeps the last target and recipe after the action ends (seen live).
+    /// Crafting: target = the building. start_time was ms in every row
+    /// seen lately, µs in some earlier ones.
+    fn recent_actions(&self) -> Vec<(i64, i64, f64)> {
+        let now = now();
+        // Option = sum: [0, value] (some) or [1, {}] (none).
+        let some = |v: Option<&Value>| {
+            let v = v?;
+            if tag(v)? == 0 { v.as_array()?.get(1).and_then(int) } else { None }
+        };
+        self.store
+            .rows("player_action_state")
+            .filter_map(|r| {
+                let start = r.get(3)?.as_f64()?;
+                let start = if start > 1e14 { start / 1e6 } else { start / 1e3 };
+                Some((some(r.get(5))?, some(r.get(6))?, start))
+            })
+            .filter(|(target, _, start)| *target != 0 && now - start <= HELPED_KEEP)
+            .collect()
+    }
+
+    /// Crafts of other players the character works on (user request: the
+    /// relay only lists a craft under its owner; others can help). A
+    /// craft at the building of the player's action with the action's
+    /// recipe, owned by someone else, unless the player has a craft of
+    /// that recipe there themselves (then it's theirs they're working on;
+    /// the relay doesn't say whose craft an action hits). Kept
+    /// [`HELPED_KEEP`] after the last action on it, so the finish alert
+    /// and progress bar keep working between sessions of work.
+    fn update_helped(&mut self) {
+        let now = now();
+        let user = self.user.parse::<i64>().ok();
+        let mut found = Vec::new();
+        for (building, recipe, start) in self.recent_actions() {
+            let here: Vec<&Vec<Value>> = self
+                .store
+                .rows("progressive_action_state")
+                .filter(|r| r.get(1).and_then(int) == Some(building) && r.get(4).and_then(int) == Some(recipe))
+                .collect();
+            if here.iter().any(|r| r.get(7).and_then(int) == user) {
+                continue;
+            }
+            found.extend(here.into_iter().map(|r| (key(&r[0]), start)));
+        }
+        for (id, start) in found {
+            let at = self.helped.entry(id).or_insert(start);
+            *at = at.max(start);
+        }
+        self.helped.retain(|_, at| now - *at <= HELPED_KEEP);
+    }
+
+    /// The character's own crafts and the ones they help with (the
+    /// lookups also bring other players' crafts at that building).
+    fn tracked_crafts(&self) -> impl Iterator<Item = &Vec<Value>> {
+        let user = self.user.parse::<i64>().ok();
+        self.store
+            .rows("progressive_action_state")
+            .filter(move |r| r.get(7).and_then(int) == user || self.helped.contains_key(&key(&r[0])))
+    }
+
     fn next_id(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id - 1
@@ -319,6 +415,7 @@ impl Feed {
     /// `SubscribeSingle` per new query, `Unsubscribe` per one no longer
     /// referenced. Nothing else is re-sent.
     fn sync_lookups(&mut self) -> Vec<Message> {
+        self.update_helped();
         let wanted = self.wanted_lookups();
         let mut messages = Vec::new();
         let stale: Vec<String> = self.lookups.keys().filter(|q| !wanted.contains(*q)).cloned().collect();
@@ -746,8 +843,7 @@ impl Feed {
     /// recipe `actions_required` (column 14) × craft_count (matches REST
     /// `totalActionsRequired`).
     fn crafts(&self) -> Vec<CraftInfo> {
-        self.store
-            .rows("progressive_action_state")
+        self.tracked_crafts()
             .map(|row| {
                 let recipe = self.store.get("crafting_recipe_desc", &key(&row[4]));
                 let item = recipe
@@ -1245,6 +1341,59 @@ mod tests {
         feed.store.apply(&[update("resource_state", &["[102, 19, 0]"], &[])]);
         assert_eq!(sent(feed.sync_lookups()).len(), 2);
         assert!(feed.lookups.is_empty() && feed.pending.is_empty());
+    }
+
+    #[test]
+    fn follows_crafts_the_player_helps_with() {
+        let mut feed = Feed::new("7".into());
+        let action = |at_ms: f64, building: i64, recipe: i64| {
+            format!("[1, 224254, 7, {at_ms}, 850, [0, {building}], [0, {recipe}], [20, {{}}], [0, {{}}], [3, {{}}], false, true, 0, 0, 0]")
+        };
+        let now_ms = now() * 1000.0;
+        // Crafting recipe 9 at building 500: its crafts get looked up.
+        feed.store.apply(&[update("player_action_state", &[], &[&action(now_ms, 500, 9)])]);
+        let sent_now = sent(feed.sync_lookups());
+        assert!(sent_now.contains(&"+SELECT * FROM progressive_action_state WHERE building_entity_id = 500".to_string()), "{sent_now:?}");
+        // There: someone's recipe 9 craft (61), another recipe (62), and
+        // the player's own craft elsewhere (60).
+        feed.store.apply(&[update("progressive_action_state", &[], &[
+            "[60, 400, 25, 5, 3, 1, 0, 7, [0], 0]",
+            "[61, 500, 25, 10, 9, 4, 0, 8, [0], 0]",
+            "[62, 500, 25, 10, 4, 4, 0, 8, [0], 0]",
+        ])]);
+        let sent_now = sent(feed.sync_lookups());
+        assert!(sent_now.contains(&"+SELECT * FROM progressive_action_state WHERE entity_id = 61".to_string()), "{sent_now:?}");
+        assert!(sent_now.contains(&"+SELECT * FROM crafting_recipe_desc WHERE id = 9".to_string()));
+        let tracked = |feed: &Feed| {
+            let mut ids: Vec<String> = feed.tracked_crafts().map(|r| key(&r[0])).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(tracked(&feed), ["60", "61"]);
+        // Kept after moving on to something else, until HELPED_KEEP.
+        feed.store.apply(&[update("player_action_state", &[&action(now_ms, 500, 9)], &[&action(now_ms, 900, 1)])]);
+        feed.sync_lookups();
+        assert_eq!(tracked(&feed), ["60", "61"]);
+        feed.helped.insert("61".into(), now() - HELPED_KEEP - 1.0);
+        feed.sync_lookups();
+        assert_eq!(tracked(&feed), ["60"]);
+
+        // The player has a recipe 9 craft at that building too: theirs.
+        let mut feed = Feed::new("7".into());
+        feed.store.apply(&[
+            update("player_action_state", &[], &[&action(now_ms, 500, 9)]),
+            update("progressive_action_state", &[], &["[61, 500, 25, 10, 9, 4, 0, 8, [0], 0]", "[63, 500, 25, 1, 9, 4, 0, 7, [0], 0]"]),
+        ]);
+        feed.sync_lookups();
+        assert_eq!(tracked(&feed), ["63"]);
+        // An old action (app started long after) finds nothing.
+        let mut feed = Feed::new("7".into());
+        feed.store.apply(&[
+            update("player_action_state", &[], &[&action(now_ms - (HELPED_KEEP + 60.0) * 1000.0, 500, 9)]),
+            update("progressive_action_state", &[], &["[61, 500, 25, 10, 9, 4, 0, 8, [0], 0]"]),
+        ]);
+        assert!(feed.sync_lookups().is_empty());
+        assert!(tracked(&feed).is_empty());
     }
 
     #[test]
