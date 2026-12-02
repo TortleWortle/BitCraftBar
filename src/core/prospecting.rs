@@ -158,6 +158,52 @@ pub fn keep_located(p: &mut Prospect, located: &mut Option<Prospect>) {
     p.target = earlier.target;
 }
 
+/// Prospecting sound cues (user request, optional): "on the right spot"
+/// (multi-step searches only) and a more cheerful "found it".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    /// Within `HERE_WITHIN` of the estimate: ping here.
+    Spot,
+    /// A step was uncovered (the relay's completed count went up).
+    Found,
+}
+
+/// Decides the cues from each update: `Found` when the same search's
+/// completed count goes up (not at the first sight of a search, e.g. app
+/// start); `Spot` once per estimate (search, step, ping) on arriving
+/// there, only when the search has more than one step, not together with
+/// `Found`.
+#[derive(Clone, Debug, Default)]
+pub struct Cues {
+    /// (trail, completed) last seen.
+    seen: Option<(String, i64)>,
+    /// The estimate `Spot` played for: (trail, completed, ping time).
+    spot_played: Option<(String, i64, i64)>,
+}
+
+impl Cues {
+    pub fn update(&mut self, p: Option<&Prospect>, here: Option<(f64, f64)>) -> Option<Cue> {
+        let Some(p) = p else {
+            self.seen = None;
+            return None;
+        };
+        let found = matches!(&self.seen, Some((trail, done)) if *trail == p.trail && p.completed > *done);
+        self.seen = Some((p.trail.clone(), p.completed));
+        if found {
+            return Some(Cue::Found);
+        }
+        let key = (p.trail.clone(), p.completed, (p.pinged_at * 1000.0) as i64);
+        let on_spot = p.total > 1
+            && p.completed < p.total
+            && here.zip(p.target).is_some_and(|(h, t)| (h.0 - t.0).hypot(h.1 - t.1) < HERE_WITHIN);
+        if on_spot && self.spot_played.as_ref() != Some(&key) {
+            self.spot_played = Some(key);
+            return Some(Cue::Spot);
+        }
+        None
+    }
+}
+
 /// The ping's angle range from the relay (one or two angles) as (first,
 /// last) with `last >= first` (a range across ±π wraps).
 pub fn angle_range(angles: &[f64]) -> Option<(f64, f64)> {
@@ -284,6 +330,38 @@ mod tests {
         assert_eq!((a.near, a.far), (0.0, 8.0));
         assert!((a.angles.0 - 0.9).abs() < 1e-9 && (a.angles.1 - 1.1).abs() < 1e-9);
         assert_eq!(angle_range(&[3.0, -3.0]).map(|(a, b)| (a, (b * 100.0).round() / 100.0)), Some((3.0, 3.28)));
+    }
+
+    #[test]
+    fn sound_cues() {
+        let search = |completed, pinged_at, total| Prospect {
+            trail: "9".into(),
+            completed,
+            total,
+            pinged_at,
+            target: Some((100.0, 0.0)),
+            ..Default::default()
+        };
+        let mut cues = Cues::default();
+        // First sight (app start), far away: nothing.
+        assert_eq!(cues.update(Some(&search(2, 10.0, 6)), Some((0.0, 0.0))), None);
+        // Arriving on the estimate: once.
+        assert_eq!(cues.update(Some(&search(2, 10.0, 6)), Some((98.0, 1.0))), Some(Cue::Spot));
+        assert_eq!(cues.update(Some(&search(2, 10.0, 6)), Some((99.0, 1.0))), None);
+        // Pinged again (new estimate) while still on it: again.
+        assert_eq!(cues.update(Some(&search(2, 20.0, 6)), Some((99.0, 1.0))), Some(Cue::Spot));
+        // The step is uncovered: found (not also the spot).
+        assert_eq!(cues.update(Some(&search(3, 30.0, 6)), Some((99.0, 1.0))), Some(Cue::Found));
+        // A one-step search: no spot cue, but found still plays.
+        let mut single = Cues::default();
+        assert_eq!(single.update(Some(&search(0, 10.0, 1)), Some((0.0, 0.0))), None);
+        assert_eq!(single.update(Some(&search(0, 10.0, 1)), Some((100.0, 0.0))), None);
+        assert_eq!(single.update(Some(&search(1, 20.0, 1)), Some((100.0, 0.0))), Some(Cue::Found));
+        // The last step: completed reaches the total.
+        assert_eq!(cues.update(Some(&search(6, 50.0, 6)), Some((99.0, 1.0))), Some(Cue::Found));
+        // A new search isn't "found".
+        let other = Prospect { trail: "10".into(), ..search(4, 40.0, 6) };
+        assert_eq!(cues.update(Some(&other), None), None);
     }
 
     #[test]

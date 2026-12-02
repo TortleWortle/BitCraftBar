@@ -323,6 +323,18 @@ impl MainWindow {
                 prefs.dungeon_respawned,
                 |p, v| p.dungeon_respawned = v,
             ))
+            .child(toggle(
+                "snd-prospect-spot",
+                "Prospecting: on the next step's spot (multi-step searches)",
+                prefs.prospect_spot,
+                |p, v| p.prospect_spot = v,
+            ))
+            .child(toggle(
+                "snd-prospect-found",
+                "Prospecting: step found",
+                prefs.prospect_found,
+                |p, v| p.prospect_found = v,
+            ))
             .child(
                 div()
                     .flex()

@@ -268,6 +268,8 @@ impl AppState {
                     Sound::IdleFull => prefs.idle_full,
                     Sound::ResourceDepleted => prefs.resource_depleted,
                     Sound::TradeRequest => prefs.trade_request,
+                    Sound::ProspectSpot => prefs.prospect_spot,
+                    Sound::ProspectFound => prefs.prospect_found,
                     // Played with their notifications (above).
                     Sound::EscapedFish | Sound::DungeonRespawned => true,
                 };

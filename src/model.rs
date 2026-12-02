@@ -92,6 +92,8 @@ pub struct Model {
     /// Last prospecting ping whose position was known (fills in for one
     /// that isn't, same step: `prospecting::keep_located`).
     located_ping: Option<Prospect>,
+    /// Prospecting sound cues ("right spot", "found").
+    prospect_cues: prospecting::Cues,
     /// Gather target whose death was handled (alerted or skipped).
     gather_dead_handled: Option<String>,
     gather_alert_at: Option<f64>,
@@ -164,6 +166,7 @@ impl Model {
             prospect: None,
             heading: Heading::default(),
             located_ping: None,
+            prospect_cues: prospecting::Cues::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
             seen_trades: None,
@@ -319,6 +322,15 @@ impl Model {
                     self.username = Some(name);
                 }
                 self.relay_player = player;
+                // Prospecting sound cues (after the position update).
+                // The raw row: `prospecting()` hides a finished search, and
+                // finishing it is a "found" too.
+                let searching = self.prospect.clone().filter(|_| !self.is_offline);
+                match self.prospect_cues.update(searching.as_ref(), self.overworld) {
+                    Some(prospecting::Cue::Spot) => self.sounds.push(Sound::ProspectSpot),
+                    Some(prospecting::Cue::Found) => self.sounds.push(Sound::ProspectFound),
+                    None => {}
+                }
             }
             NetEvent::RelayPlants(plants) => self.plants.update(&plants, now),
             NetEvent::RelayPassiveCrafts(crafts) => self.passive.update(crafts, now),

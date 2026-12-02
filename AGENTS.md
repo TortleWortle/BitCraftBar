@@ -490,6 +490,19 @@ User request: "show the estimated location" of the next prospecting step.
   "Argent Ore", "Search for the Ancient Cargo Hold" → "Ancient Cargo
   Hold", "Magnetic Search for Umbracite" → "Umbracite".
 - No notification (not asked for).
+- **Sound cues** (user request; main window *Sounds*, off by default
+  like the others, muted per character like the others;
+  `prospecting::Cues`, tested): **on the spot** = the player comes
+  within 6 tiles of the estimate (where the window says "here"; a ping
+  there should uncover the step), once per estimate (search, step,
+  ping: a new ping re-arms it), **only for searches with more than one
+  step** (user: "should only trigger for multi-step prospecting");
+  **found** = the relay's completed count of the same search goes up
+  (every step, including reaching the total; uses the raw row, since
+  `Model::prospecting` hides a finished search), never at the first
+  sight of a search (app start). Not both in one update. Whether the
+  relay deletes the row instead of counting up on the last step is
+  unverified (then the last one would be silent).
 
 **Prospecting window** (`src/prospect_window.rs`, user request: "show
 the distance and direction in a separate new floating window", plus "a
@@ -721,7 +734,9 @@ time it becomes true), and when the **gathered resource is depleted**
 when **another player starts a trade** (user request; with the
 "Trade request" notification), and when a **nearby dungeon respawns**
 (with its notification, once per dungeon however many characters are
-near it). The **escaped fish** sound (four quick
+near it), and two **prospecting** cues (user request, "optionally"; no
+notification, see Prospecting): **on the next step's spot** and **step
+found**. The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
 which is switched per rarity (see Notifications).
 Each is a checkbox (all off by default) and applies to every character;
@@ -733,7 +748,9 @@ a character's **Mute** button (its card) silences just that one
 Sounds are synthesized chimes (`src/sound.rs`, sine notes with decay; no
 sound files): two low knocks + a higher note = resource depleted,
 three quick rising notes = trade request, a bell up, down, then up an
-octave = dungeon respawned,
+octave = dungeon respawned, a soft high double ping = on the prospecting
+spot, a major arpeggio up to a bright high note = prospecting step found
+("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
 food, three pulses = idle. Played with **rodio** (no default features, so
 no decoders) on a short-lived thread. The model emits `Sound` events

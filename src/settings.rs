@@ -121,6 +121,10 @@ pub struct SoundSettings {
     pub resource_depleted: bool,
     pub trade_request: bool,
     pub dungeon_respawned: bool,
+    /// Prospecting: on the next step's estimated spot (multi-step
+    /// searches) / a step uncovered (user request).
+    pub prospect_spot: bool,
+    pub prospect_found: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -134,6 +138,8 @@ impl Default for SoundSettings {
             resource_depleted: false,
             trade_request: false,
             dungeon_respawned: false,
+            prospect_spot: false,
+            prospect_found: false,
             volume: 0.5,
         }
     }
