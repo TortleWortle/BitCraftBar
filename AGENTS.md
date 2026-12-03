@@ -116,7 +116,11 @@ the popup; they moved to the main window.
   a baited lake school turns dormant after 400–500s, a frenzied ocean
   school after 900s), as time left (`duration_string`: minutes, seconds
   only under a minute), bar = time left / the timer's catalog duration;
-  health if the spot has no timer. Shown while the resource was hit in
+  health if the spot has no timer. **Prospecting prizes** (Argent Ore,
+  a Hexite fragment, …; user request: they use "some amount of attempts",
+  not health): the **attempts left** ("12 left", details "12 / 36
+  attempts"; floating windows: "12 left" next to the name, "12 / 36"
+  inside the bar); see Data sources, Gather target. Shown while the resource was hit in
   the last 30s (`GATHER_WINDOW`, so it doesn't blink between hits; an
   earlier per-action bar was removed for that) and more recently than
   the last craft progressed. When the resource is used up its rows are
@@ -209,7 +213,8 @@ cards side by side; resizable, scrolls) with "Characters" + *Add
 character* (search), a **grid of character cards**, the **sound
 settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
-(window on/off, map turns with the character, minimap overlay; see
+(window on/off, map turns with the character, minimap overlay, search
+timer; see
 Prospecting), the
 **escaped fish** alert toggles (see
 Notifications), the
@@ -540,6 +545,17 @@ to locate"), and the map:
 - **Area** (`Prospect::area`): the band `distance ± 5` tiles from the
   ping (`DISTANCE_SLACK`, from the live check) within the pointer's angle
   range (single-angle searches ±0.1 rad), purple; the ping as a ring.
+- **Green once found** (user request: "turn green when you have found
+  it"): band, estimate, find radius and dashed line turn **green**
+  instead of purple once the prize has been found
+  (`Prospect::prize_found`: completed ≥ total − 1), not while searching
+  for the last step (an earlier version did, and the user corrected
+  it). The total counts the prize as a step: seen live on Argent Ore,
+  finding step 12 of 13 uncovered the prize (its
+  `crumb_trail_contribution_lock_state` row came in the same second)
+  and it was mined at 12 / 13. Same on the minimap overlay
+  (`floating::prospect_map_rgb`). The floating windows' prospecting bar
+  stays purple (not asked for).
 - **Estimate**: purple dot with the 11-tile find radius
   (`FIND_RADIUS`, catalog `bread_crumb_radius` 10–12) and a dashed line
   from the player.
@@ -561,6 +577,31 @@ to locate"), and the map:
   "north up" / "turns" label in the map's top-right corner or the main
   window checkbox.
 
+- **Search timer** (user request: "start counting from start to the
+  last step. The moment, say, argent ore spawns the timer should stop",
+  then "show average time, worst time and best time. also add a button
+  to clear time"; setting `prospect_timer`, main window *Time searches*,
+  default off): a "Time 12:34" row under the distance, running from the
+  search's start, **stopped (green) when the prize is found**
+  (`Prospect::prize_found`), with "avg · best · worst (count)" of that
+  **kind** of search's finished times (by catalog name: Argent Ore
+  searches aren't averaged with Hexite ones) and a **Clear** button that
+  forgets that kind's times. **Steps per hour** (user request: "only
+  track time when actively prospecting, do not track the gathering
+  step"): this search's pace next to its time ("· 48 steps/h", frozen
+  once stopped) and "52 steps/h over finished searches" (steps found ÷
+  search time, `prospecting::steps_per_hour`); only the search's time
+  counts, never mining the prize or the time between searches.
+  Abandoned searches and pauses mid-search: not detected (a pause counts
+  as search time; an abandoned search isn't recorded).
+  `prospecting::Stopwatch` (tested): the relay
+  has no start time (`prospect_start_event` is an event table, websocket
+  v2 only), so the start is the earliest ping seen at 0 steps found (the
+  row appears with 0 completed when a search starts); a search first seen
+  later (app started mid-search) shows "–" and isn't recorded. Finished
+  times are saved with their steps (`prospect_times`, last 100 per kind,
+  `AppState::flush`) only while the setting is on.
+
 **Arrow overlay: removed** (user: "now that the minimap overlay works
 so well I don't think the arrow is needed anymore"). It was a
 transparent, click-through big arrow placed over the character (X / Y
@@ -579,9 +620,12 @@ circle centered on the player; it turns with the camera unless locked
 window over that circle, for the first character that's prospecting
 (setting `minimap_overlay`, default **off**; main window *Minimap overlay*):
 the band (clipped to the circle, `minimap::clip_to_circle`), the find
-radius ring and the estimate's dot, a dashed line from the player, the
-steps found, and a purple **pointer on the rim** when the estimate is
-off the minimap.
+radius ring and the estimate's dot, a dashed line from the player, and
+a purple **pointer on the rim** when the estimate is off the minimap.
+**Not the steps found** (user request: "not all inbetween steps"): it
+used to draw them as gray dots. The prospecting window's map still
+shows them. (The last 5 searches' **start points** were marked here for
+a while, user request, then removed: "I don't think it's needed".)
 - **Placement** (user: "positioning it via the prospecting menu would
   be fine"): the prospecting window's *Minimap overlay* row (label line,
   buttons wrapping under it, like the *Arrow* row: on one line they were
@@ -613,7 +657,8 @@ off the minimap.
   "Calibrate in the prospecting window" and the row's label is orange.
 - macOS / Windows only for the click (Linux has no global mouse query,
   so calibration doesn't work there). Not seen on screen yet.
-- Not seen on screen yet (only built and unit-tested).
+- Not seen on screen yet (only built and unit-tested). Turns green
+  once the prize is found, like the prospecting window's map.
 
 ## Status rules
 
@@ -1114,7 +1159,22 @@ game token was rejected: account risk, and the relay has the same data.
   `experience_per_progress` = [[skill_id, xp]]: the skill; fish schools →
   12 Fishing, Young Beech Tree → 2 Forestry); by growth recipe id:
   `resource_growth_recipe_desc` = [id, resource_id, time [min, max],
-  grown_resource_id, …]. A used-up resource's rows disappear
+  grown_resource_id, …]. **Prospecting prize** (user request): a
+  resource with a `crumb_trail_contribution_lock_state` = [entity_id
+  (the resource), crumb_trail_entity_id] row (fixed join on the target,
+  like the others) is a search's prize. Its health never drops (250,000,
+  `resource_desc.ignore_damage`); what the player can still take is
+  `prospecting_state.contribution` (column 8) for that trail: earned per
+  step found (`prospecting_desc.contribution_per_visited_bread_crumb`,
+  column 21: Argent / Auric Ore 3, Hexite fragments 1), one less per hit,
+  and the row is **deleted at 0** (seen live: another player's Hexite
+  prize went 5 → 1 → row gone, then a new search). So no row for the
+  prize's trail = 0 left (`Feed::prize_attempts`; also after a new
+  search starts), which is when "Resource depleted" fires. Earned =
+  steps found × per step (at least the most seen). The player also gets
+  a `crumb_trail_contribution_spent_state` row per trail they took from
+  (not used). Verified on the user's own Argent Ore: 12 steps → 36,
+  36 hits at one each, row deleted at 0. A used-up resource's rows disappear
   (`resource_depleted_event` isn't replicated). `player_action_state`
   isn't used for the gather bar (see Known limitations), only to find
   crafts you help with (below).
@@ -1384,11 +1444,15 @@ connection. Replaced by the relay (user request).
   `fishing`, `sifters`, `surveyors`, `other`; default none),
   `prospect_window` (open the prospecting window, default off),
   `prospect_map_turns` (its map turns with the character, default off),
+  `prospect_timer` (search timer, default off), `prospect_times`
+  (finished searches by search name: `{seconds, steps}`; a bare number,
+  saved by the first version, reads as unknown steps),
   `minimap_overlay`
   (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
   per character
-  `prospect_origin` (its position). The
+  `prospect_origin` (its position). An old `prospect_starts` key is
+  ignored. The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old

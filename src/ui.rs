@@ -215,12 +215,12 @@ impl AppState {
 
     /// Forward model outputs: network commands, notifications, sounds
     /// (unless the character is muted), tray; save usernames the relay
-    /// reported.
+    /// reported and finished prospecting times.
     fn flush(&mut self) {
         let prefs = self.settings.sounds.clone();
         let fish_alerts = self.settings.escaped_fish.clone();
         let silent: Vec<Category> = Category::ALL.into_iter().filter(|c| !self.settings.notifies(*c)).collect();
-        let mut names_changed = false;
+        let mut settings_changed = false;
         let now = crate::core::types::now();
         self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
         for m in &mut self.characters {
@@ -228,6 +228,16 @@ impl AppState {
             m.dungeon_lead = self.settings.dungeon_alert_lead as f64;
             for command in m.take_commands() {
                 let _ = self.net.send(command);
+            }
+            // Finished prospecting searches' times (only while timing is on).
+            for (name, time) in m.prospect_timer.take_finished() {
+                if self.settings.prospect_timer {
+                    let times = self.settings.prospect_times.entry(name).or_default();
+                    times.push(time);
+                    let extra = times.len().saturating_sub(crate::settings::PROSPECT_TIMES_KEPT);
+                    times.drain(..extra);
+                    settings_changed = true;
+                }
             }
             let character = self.settings.characters.iter_mut().find(|c| c.user_id == m.user_id);
             let muted = character.as_ref().is_some_and(|c| c.muted);
@@ -282,10 +292,10 @@ impl AppState {
                 && c.username != m.username
             {
                 c.username = m.username.clone();
-                names_changed = true;
+                settings_changed = true;
             }
         }
-        if names_changed {
+        if settings_changed {
             self.settings.save();
         }
         let several = self.characters.len() > 1;
@@ -1277,7 +1287,9 @@ impl Panel {
         if let Some(t) = g.tier {
             details.push(format!("T{t}"));
         }
-        if let (Some(h), Some(max)) = (g.health, g.max_health) {
+        if let Some((left, earned)) = g.attempts {
+            details.push(format!("{left} / {earned} attempts"));
+        } else if let (Some(h), Some(max)) = (g.health, g.max_health) {
             details.push(format!(
                 "{} / {}",
                 group_thousands(h as i64),

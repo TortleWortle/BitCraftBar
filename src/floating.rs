@@ -399,6 +399,14 @@ enum Work {
 
 /// Prospecting bar (purple: not a resource or a craft).
 pub(crate) const PROSPECT_RGB: u32 = 0xa678d6;
+/// The maps once the prize has been found (user request).
+pub(crate) const PROSPECT_FOUND_RGB: u32 = 0x34c759;
+
+/// Search area color on the maps (prospecting window, minimap overlay):
+/// purple, green once the prize has been found.
+pub(crate) fn prospect_map_rgb(p: &crate::core::prospecting::Prospect) -> u32 {
+    if p.prize_found() { PROSPECT_FOUND_RGB } else { PROSPECT_RGB }
+}
 
 fn prospect_work(m: &Model) -> Option<Work> {
     let p = m.active_prospect()?;
@@ -420,7 +428,10 @@ fn current_work(m: &Model) -> Option<Work> {
     if let Some(g) = m.active_gather()
         && let Some(bar) = g.bar(m.now)
     {
+        // A prospecting prize: "12 left" next to the name, "12 / 36"
+        // attempts inside (its health never changes).
         let inside = match (g.shows_timer(), g.health, g.max_health) {
+            (false, _, _) if let Some((left, earned)) = g.attempts => Some(format!("{left} / {earned}")),
             (false, Some(h), Some(max)) => {
                 Some(format!("{} / {}", crate::ui::group_thousands(h as i64), crate::ui::group_thousands(max as i64)))
             }

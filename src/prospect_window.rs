@@ -19,7 +19,6 @@ use gpui::{
 };
 
 use crate::core::prospecting::{Area, FIND_RADIUS, Prospect};
-use crate::floating::PROSPECT_RGB;
 use crate::ui::{AppState, Theme};
 
 const WIDTH: f32 = 220.0;
@@ -243,6 +242,11 @@ impl Render for ProspectWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
                     .child(header)
                     .child(distance_row)
+                    .when(state.settings.prospect_timer, |d| {
+                        let elapsed = m.prospect_timer.elapsed(&p.trail, crate::core::types::now());
+                        let times = state.settings.prospect_times.get(&p.name).map(Vec::as_slice).unwrap_or(&[]);
+                        d.child(timer_row(&self.state, &p, elapsed, times, theme))
+                    })
                     .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
                     .when(state.settings.minimap_overlay, |d| {
                         d.child(minimap_controls(
@@ -271,6 +275,82 @@ fn control_row(label: impl IntoElement, buttons: Vec<gpui::AnyElement>) -> impl 
         .text_size(px(11.0))
         .child(label)
         .child(div().flex().flex_wrap().gap_1().children(buttons))
+}
+
+/// Search timer (user request, setting `prospect_timer`): this search's
+/// time from step 0 (green once the prize is found and it stopped), and
+/// the average / best / worst of this kind's finished searches, with a
+/// *Clear* that forgets them (user request: "a button to clear time"), and
+/// steps per hour (user request), this search's and over the finished ones,
+/// counting only search time (not mining the prize).
+fn timer_row(
+    state: &Entity<AppState>,
+    p: &Prospect,
+    elapsed: Option<(f64, bool)>,
+    times: &[crate::core::prospecting::SearchTime],
+    theme: Theme,
+) -> impl IntoElement {
+    use crate::core::prospecting::{SearchTime, clock_string, steps_per_hour, time_stats};
+    let rate = |per_hour: f64| format!("{per_hour:.0} steps/h");
+    // This search's pace so far (frozen once stopped).
+    let pace = elapsed
+        .and_then(|(seconds, _)| steps_per_hour(&[SearchTime { seconds, steps: p.completed }]))
+        .map(rate);
+    let overall = steps_per_hour(times).map(|r| format!("{} over finished searches", rate(r)));
+    let (time, color) = match elapsed {
+        Some((seconds, true)) => (clock_string(seconds), rgb(crate::floating::PROSPECT_FOUND_RGB)),
+        Some((seconds, false)) => (clock_string(seconds), theme.text),
+        None => ("–".to_string(), theme.secondary),
+    };
+    let stats = match time_stats(times) {
+        Some((avg, best, worst)) => format!(
+            "avg {} · best {} · worst {} ({})",
+            clock_string(avg),
+            clock_string(best),
+            clock_string(worst),
+            times.len()
+        ),
+        None => "No finished searches yet".to_string(),
+    };
+    let st = state.clone();
+    let name = p.name.clone();
+    let clear = div()
+        .id("timer-clear")
+        .px_1p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .child("Clear")
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(crate::floating::tooltip(&format!("Forget the times of finished {} searches", p.short_name()), theme))
+        .on_click(move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                if s.settings.prospect_times.remove(&name).is_some() {
+                    s.settings.save();
+                    cx.notify();
+                }
+            });
+        });
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .pt_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().text_color(theme.secondary).child("Time"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(time))
+                .children(pace.map(|pace| div().text_color(theme.secondary).child(format!("· {pace}"))))
+                .child(div().flex_1())
+                .when(!times.is_empty(), |d| d.child(div().text_size(px(11.0)).child(clear))),
+        )
+        .child(div().text_size(px(11.0)).text_color(theme.secondary).child(stats))
+        .children(overall.map(|o| div().text_size(px(11.0)).text_color(theme.secondary).child(o)))
 }
 
 /// The minimap overlay's controls (`crate::minimap_window`; user: placing
@@ -488,7 +568,7 @@ fn paint_map(
         let (x, y) = screen_offset(q, center, scale, rotation);
         point(mid.x + px(x as f32), mid.y + px(y as f32))
     };
-    let purple = rgb(PROSPECT_RGB);
+    let purple = rgb(crate::floating::prospect_map_rgb(p));
     let circle = |window: &mut Window, c: Point<Pixels>, r: f32, fill: Rgba, border: Rgba, width: f32| {
         window.paint_quad(gpui::quad(
             Bounds::centered_at(c, size(px(2.0 * r), px(2.0 * r))),

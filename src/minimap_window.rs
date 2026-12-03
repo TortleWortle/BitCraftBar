@@ -2,7 +2,7 @@
 //! drawn over the game's own minimap (top right; the game's minimap is
 //! locked north up, as the user set it). A transparent, click-through
 //! window over that circle: the band where the next step can be, the
-//! estimate with its find radius, a dashed line to it, the steps found;
+//! estimate with its find radius, a dashed line to it;
 //! a marker on the rim when the estimate is off the minimap. Placed from
 //! the prospecting window (Move / size, user's choice), scale calibrated
 //! there too (`core::minimap`: click the shown marker, walk there).
@@ -335,11 +335,10 @@ fn paint_marker(window: &mut Window, c: Point<Pixels>) {
 fn paint_search(window: &mut Window, center: (f64, f64), radius: f64, scale: f64, p: &Prospect, here: (f64, f64)) {
     let at = |(x, z): (f64, f64)| (center.0 + (x - here.0) * scale, center.1 - (z - here.1) * scale);
     let inside = |q: (f64, f64)| (q.0 - center.0).hypot(q.1 - center.1) <= radius;
-    let purple = rgb(PROSPECT_RGB);
+    let purple = rgb(crate::floating::prospect_map_rgb(p));
 
-    for q in p.found.iter().map(|&f| at(f)).filter(|&q| inside(q)) {
-        dot(window, to_point(q), 3.0, rgba(0xd0d0d0ff), rgba(0x000000a0), 1.0);
-    }
+    // No dots for the steps found (user request: "not all inbetween
+    // steps"); the prospecting window's map still shows them.
     if let Some(area) = p.area() {
         let band: Vec<(f64, f64)> = crate::prospect_window::area_polygon(&area).into_iter().map(at).collect();
         fill(window, &minimap::clip_to_circle(&band, center, radius), with_alpha(purple, 0.35));

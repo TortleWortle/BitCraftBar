@@ -109,6 +109,15 @@ impl Prospect {
         if self.total > 0 { (self.completed as f64 / self.total as f64).clamp(0.0, 1.0) } else { 0.0 }
     }
 
+    /// The prize (the resource the search is for) has been found. The
+    /// total counts the prize as a step (seen live: finding Argent Ore's
+    /// step 12 of 13 uncovered it, mined at 12 / 13), so that's `total − 1`
+    /// found. The maps turn green then (user request: "when you have found
+    /// it", not while searching for the last step).
+    pub fn prize_found(&self) -> bool {
+        self.total > 0 && self.completed + 1 >= self.total
+    }
+
     /// "Step 3 of 11".
     pub fn step_string(&self) -> String {
         format!("{}/{}", (self.completed + 1).min(self.total), self.total)
@@ -266,12 +275,175 @@ fn compass(dx: f64, dz: f64) -> &'static str {
     NAMES[sector]
 }
 
+/// Search timer (user request: "start counting from start to the last
+/// step. The moment, say, argent ore spawns the timer should stop"). The
+/// relay has no start time (`prospect_start_event` is an event table,
+/// websocket v2 only), so the start is the earliest ping seen at step 0
+/// (the row appears with 0 completed when a search starts); a search first
+/// seen later isn't timed. It stops when the prize is found
+/// (`Prospect::prize_found`) and that search's time is handed out once
+/// (`take_finished`) for the average / best / worst and steps per hour.
+/// Only the search is timed, not mining the prize (user: "only track
+/// time when actively prospecting, do not track the gathering step").
+#[derive(Clone, Debug, Default)]
+pub struct Stopwatch {
+    trail: String,
+    start: Option<f64>,
+    end: Option<f64>,
+    /// (search name, time) of searches finished since the last take.
+    finished: Vec<(String, SearchTime)>,
+}
+
+impl Stopwatch {
+    pub fn update(&mut self, p: Option<&Prospect>, now: f64) {
+        // No row (search over or abandoned): keep the stopped time.
+        let Some(p) = p else { return };
+        if p.trail != self.trail {
+            *self = Stopwatch { trail: p.trail.clone(), finished: std::mem::take(&mut self.finished), ..Default::default() };
+        }
+        if self.end.is_some() {
+            return;
+        }
+        if p.prize_found() {
+            if let Some(start) = self.start {
+                self.end = Some(now.max(start));
+                self.finished.push((p.name.clone(), SearchTime { seconds: now.max(start) - start, steps: p.completed }));
+            }
+        } else if p.completed == 0 {
+            let at = if p.pinged_at > 0.0 && p.pinged_at <= now { p.pinged_at } else { now };
+            self.start = Some(self.start.map_or(at, |s| s.min(at)));
+        }
+    }
+
+    /// Time of the search with this trail (running or stopped), and
+    /// whether it stopped; None when its start wasn't seen.
+    pub fn elapsed(&self, trail: &str, now: f64) -> Option<(f64, bool)> {
+        let start = self.start.filter(|_| self.trail == trail)?;
+        Some(((self.end.unwrap_or(now) - start).max(0.0), self.end.is_some()))
+    }
+
+    pub fn take_finished(&mut self) -> Vec<(String, SearchTime)> {
+        std::mem::take(&mut self.finished)
+    }
+}
+
+/// A finished search: time from its start to the prize, and the steps
+/// found in it (saved in `settings.json`; an earlier version saved only
+/// the seconds, read as 0 steps = unknown).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "SavedSearchTime")]
+pub struct SearchTime {
+    pub seconds: f64,
+    pub steps: i64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedSearchTime {
+    Seconds(f64),
+    Full { seconds: f64, steps: i64 },
+}
+
+impl From<SavedSearchTime> for SearchTime {
+    fn from(saved: SavedSearchTime) -> Self {
+        match saved {
+            SavedSearchTime::Seconds(seconds) => SearchTime { seconds, steps: 0 },
+            SavedSearchTime::Full { seconds, steps } => SearchTime { seconds, steps },
+        }
+    }
+}
+
+/// Average, best and worst of finished searches' times (seconds).
+pub fn time_stats(times: &[SearchTime]) -> Option<(f64, f64, f64)> {
+    if times.is_empty() {
+        return None;
+    }
+    let avg = times.iter().map(|t| t.seconds).sum::<f64>() / times.len() as f64;
+    let best = times.iter().map(|t| t.seconds).fold(f64::INFINITY, f64::min);
+    let worst = times.iter().map(|t| t.seconds).fold(0.0, f64::max);
+    Some((avg, best, worst))
+}
+
+/// Steps found per hour of searching, over the given searches (those
+/// with a known step count); None without any.
+pub fn steps_per_hour(times: &[SearchTime]) -> Option<f64> {
+    let known = times.iter().filter(|t| t.steps > 0);
+    let (steps, seconds) = known.fold((0, 0.0), |(n, s), t| (n + t.steps, s + t.seconds));
+    (steps > 0 && seconds > 0.0).then(|| steps as f64 * 3600.0 / seconds)
+}
+
+/// Stopwatch style: "4:05", "1:02:03".
+pub fn clock_string(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as i64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).hypot(a.1 - b.1) < 0.5
+    }
+
+    #[test]
+    fn times_a_search_until_the_prize() {
+        let row = |trail: &str, completed, pinged_at| Prospect {
+            trail: trail.into(),
+            name: "Argent Ore Prospecting".into(),
+            completed,
+            total: 13,
+            pinged_at,
+            ..Default::default()
+        };
+        let mut w = Stopwatch::default();
+        // Started: the first ping at step 0, a later one doesn't move it.
+        w.update(Some(&row("a", 0, 100.0)), 101.0);
+        w.update(Some(&row("a", 0, 130.0)), 131.0);
+        w.update(Some(&row("a", 5, 400.0)), 401.0);
+        assert_eq!(w.elapsed("a", 500.0), Some((400.0, false)));
+        assert_eq!(w.elapsed("b", 500.0), None);
+        // The prize spawns: stopped, handed out once.
+        w.update(Some(&row("a", 12, 700.0)), 702.0);
+        assert_eq!(w.elapsed("a", 900.0), Some((602.0, true)));
+        w.update(Some(&row("a", 12, 750.0)), 760.0);
+        w.update(None, 800.0);
+        assert_eq!(w.elapsed("a", 900.0), Some((602.0, true)));
+        assert_eq!(
+            w.take_finished(),
+            vec![("Argent Ore Prospecting".to_string(), SearchTime { seconds: 602.0, steps: 12 })]
+        );
+        assert!(w.take_finished().is_empty());
+        // A search first seen after step 0 (app started late): not timed.
+        w.update(Some(&row("b", 3, 1000.0)), 1001.0);
+        w.update(Some(&row("b", 12, 1100.0)), 1101.0);
+        assert_eq!(w.elapsed("b", 1200.0), None);
+        assert!(w.take_finished().is_empty());
+    }
+
+    #[test]
+    fn time_stats_and_clock() {
+        let t = |seconds, steps| SearchTime { seconds, steps };
+        assert_eq!(time_stats(&[]), None);
+        assert_eq!(time_stats(&[t(300.0, 12), t(600.0, 12), t(450.0, 0)]), Some((450.0, 300.0, 600.0)));
+        // 24 steps in 900s = 96/h; the old entry without steps is left out.
+        assert_eq!(steps_per_hour(&[t(300.0, 12), t(600.0, 12), t(450.0, 0)]), Some(96.0));
+        assert_eq!(steps_per_hour(&[t(450.0, 0)]), None);
+        // Saved: the old bare seconds and the new form.
+        let saved: Vec<SearchTime> = serde_json::from_str(r#"[450.0, {"seconds": 300.0, "steps": 12}]"#).unwrap();
+        assert_eq!(saved, vec![t(450.0, 0), t(300.0, 12)]);
+        assert_eq!(serde_json::to_string(&t(300.0, 12)).unwrap(), r#"{"seconds":300.0,"steps":12}"#);
+        assert_eq!(clock_string(245.0), "4:05");
+        assert_eq!(clock_string(3723.4), "1:02:03");
+    }
+
+    #[test]
+    fn prize_found_after_the_last_step() {
+        // Argent Ore, 12 steps + the prize = 13 total: step 12 uncovers it.
+        let at = |completed| Prospect { completed, total: 13, ..Default::default() };
+        assert!(!at(0).prize_found() && !at(11).prize_found());
+        assert!(at(12).prize_found());
+        assert!(!Prospect::default().prize_found());
     }
 
     #[test]

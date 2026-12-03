@@ -94,6 +94,8 @@ pub struct Model {
     located_ping: Option<Prospect>,
     /// Prospecting sound cues ("right spot", "found").
     prospect_cues: prospecting::Cues,
+    /// Times searches from step 0 to the prize (setting `prospect_timer`).
+    pub prospect_timer: prospecting::Stopwatch,
     /// Gather target whose death was handled (alerted or skipped).
     gather_dead_handled: Option<String>,
     gather_alert_at: Option<f64>,
@@ -167,6 +169,7 @@ impl Model {
             heading: Heading::default(),
             located_ping: None,
             prospect_cues: prospecting::Cues::default(),
+            prospect_timer: prospecting::Stopwatch::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
             seen_trades: None,
@@ -334,6 +337,7 @@ impl Model {
                 // The raw row: `prospecting()` hides a finished search, and
                 // finishing it is a "found" too.
                 let searching = self.prospect.clone().filter(|_| !self.is_offline);
+                self.prospect_timer.update(self.prospect.as_ref(), now);
                 match self.prospect_cues.update(searching.as_ref(), self.overworld) {
                     Some(prospecting::Cue::Spot) => self.sounds.push(Sound::ProspectSpot),
                     Some(prospecting::Cue::Found) => self.sounds.push(Sound::ProspectFound),

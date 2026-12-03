@@ -458,6 +458,10 @@ pub struct Gather {
     pub ends_at: Option<f64>,
     /// That timer's catalog duration (max), for the bar.
     pub timer_duration: Option<f64>,
+    /// A prospecting prize (Argent Ore, a Hexite fragment, …; user
+    /// request): (left, earned) attempts. Its health never goes down, the
+    /// player's earned attempts do (relay `prospecting_state.contribution`).
+    pub attempts: Option<(i64, i64)>,
     pub last_hit_at: f64,
 }
 
@@ -466,19 +470,23 @@ impl Gather {
         now - self.last_hit_at <= GATHER_WINDOW
     }
 
-    /// Used up: the shown value reached 0 (fishing timer ran out, or
-    /// health 0, which is also how a resource whose rows are gone looks).
+    /// Used up: the shown value reached 0 (fishing timer ran out, no
+    /// attempts left on a prize, or health 0, which is also how a resource
+    /// whose rows are gone looks).
     pub fn is_dead(&self, now: f64) -> bool {
         if self.shows_timer() {
             self.ends_at.is_some_and(|end| end <= now)
+        } else if let Some((left, _)) = self.attempts {
+            left <= 0 || self.health.is_some_and(|h| h <= 0.0)
         } else {
             self.health.is_some_and(|h| h <= 0.0)
         }
     }
 
     /// Bar fill and text: fishing shows the spot's time left (user
-    /// request), everything else the resource's health left in percent
-    /// (rounded up, so it never shows 0% before it's gone).
+    /// request), a prospecting prize the attempts left ("12 left"),
+    /// everything else the resource's health left in percent (rounded up,
+    /// so it never shows 0% before it's gone).
     /// Fishing with an in-game timer: the bar shows time left, not health.
     pub fn shows_timer(&self) -> bool {
         self.skill == Some(super::skill::Skill::Fishing as i64) && self.ends_at.is_some()
@@ -492,6 +500,10 @@ impl Gather {
             let total = self.timer_duration.unwrap_or(left).max(left);
             let fraction = if total > 0.0 { left / total } else { 0.0 };
             return Some((fraction, duration_string(left)));
+        }
+        if let Some((left, earned)) = self.attempts {
+            let fraction = if earned > 0 { (left as f64 / earned as f64).clamp(0.0, 1.0) } else { 0.0 };
+            return Some((fraction, format!("{} left", left.max(0))));
         }
         let (health, max) = (self.health?, self.max_health.filter(|m| *m > 0.0)?);
         let fraction = (health / max).clamp(0.0, 1.0);
@@ -513,8 +525,23 @@ mod gather_tests {
             max_health: Some(3000.0),
             ends_at: Some(1250.0),
             timer_duration: Some(500.0),
+            attempts: None,
             last_hit_at: 1000.0,
         }
+    }
+
+    #[test]
+    fn prize_shows_attempts_left() {
+        // Argent Ore: health stays at max, attempts count down.
+        let mut ore = gather(5);
+        ore.health = Some(250_000.0);
+        ore.max_health = Some(250_000.0);
+        ore.attempts = Some((12, 36));
+        assert_eq!(ore.bar(1000.0), Some((12.0 / 36.0, "12 left".into())));
+        assert!(!ore.is_dead(1000.0));
+        ore.attempts = Some((0, 36));
+        assert_eq!(ore.bar(1000.0), Some((0.0, "0 left".into())));
+        assert!(ore.is_dead(1000.0));
     }
 
     #[test]

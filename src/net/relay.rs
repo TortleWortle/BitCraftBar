@@ -251,7 +251,9 @@ impl Feed {
         // Gather target (last resource hit): health, type, in-game timer.
         // The joins follow the target, so they only ever hold its rows.
         q.push(format!("SELECT * FROM extract_outcome_state WHERE entity_id = {u}"));
-        for table in ["resource_state", "resource_health_state", "resource_growth_timer"] {
+        // `crumb_trail_contribution_lock_state` marks a prospecting prize
+        // (Argent Ore, …): its attempts come from `prospecting_state`.
+        for table in ["resource_state", "resource_health_state", "resource_growth_timer", "crumb_trail_contribution_lock_state"] {
             q.push(format!("SELECT {table}.* FROM {table} JOIN extract_outcome_state ON {table}.entity_id = extract_outcome_state.target_entity_id WHERE extract_outcome_state.entity_id = {u}"));
         }
         // Trades other players start with the character.
@@ -477,7 +479,8 @@ impl Feed {
             }
             None => {
                 let last = self.last_gather.as_ref().filter(|g| g.target == target)?;
-                Some(Gather { health: Some(0.0), last_hit_at, ..last.clone() })
+                let attempts = last.attempts.map(|(_, earned)| (0, earned));
+                Some(Gather { health: Some(0.0), attempts, last_hit_at, ..last.clone() })
             }
         }
     }
@@ -509,8 +512,37 @@ impl Feed {
             max_health: desc.get(4).and_then(Value::as_f64),
             ends_at,
             timer_duration,
+            attempts: self.prize_attempts(&target),
             last_hit_at,
         })
+    }
+
+    /// Attempts left on a prospecting prize (user request: Argent Ore
+    /// "doesn't use health of the resource but some amount of attempts").
+    /// The prize resource has a `crumb_trail_contribution_lock_state` =
+    /// [entity_id (the resource), crumb_trail_entity_id]; its health stays
+    /// at max (`ignore_damage`). What the player can still take is their
+    /// `prospecting_state.contribution` (column 8) for that trail: earned
+    /// per step found (`prospecting_desc.contribution_per_visited_bread_crumb`,
+    /// column 21; Argent Ore 3) and one less per hit; the row is deleted
+    /// when it reaches 0 (seen live). So no row for the prize's trail (used
+    /// up, or a new search started) = 0 left. Earned = steps found × per
+    /// step, at least the most seen for this target.
+    fn prize_attempts(&self, target: &str) -> Option<(i64, i64)> {
+        let trail = self.store.get("crumb_trail_contribution_lock_state", target)?.get(1).map(key)?;
+        let seen = self.last_gather.as_ref().filter(|g| g.target == target).and_then(|g| g.attempts).map_or(0, |a| a.1);
+        let Some(row) = self.store.rows("prospecting_state").find(|r| r.get(2).map(key).as_deref() == Some(trail.as_str())) else {
+            return Some((0, seen));
+        };
+        let left = row.get(8).and_then(int).unwrap_or(0).max(0);
+        let per_step = row
+            .get(1)
+            .and_then(int)
+            .and_then(|id| self.store.get("prospecting_desc", &id.to_string()))
+            .and_then(|d| d.get(21).and_then(int))
+            .unwrap_or(0);
+        let found = row.get(3).and_then(int).unwrap_or(0);
+        Some((left, (found * per_step).max(left).max(seen)))
     }
 
     /// `placeable_state` rows of escaped fish (`placeable_desc` tag
@@ -1490,6 +1522,40 @@ mod tests {
             update("prospecting_state", &[], &["[7, 126942728, 9, 1, 1, 11, [0.0], [1796151650000000], 3, 30.0]"]),
         ]);
         assert_eq!(fresh.prospect().unwrap().target, None);
+    }
+
+    #[test]
+    fn prize_attempts_count_down() {
+        let mut feed = Feed::new("7".into());
+        // Argent Ore prize of trail 9 (live shapes, region 19): 12 steps
+        // found × 3 per step, two hits taken.
+        let mut desc = vec![json!(126942728), json!("Argent Ore Prospecting")];
+        desc.resize(21, json!(0));
+        desc.push(json!(3));
+        let desc = Value::Array(desc).to_string();
+        feed.store.apply(&[
+            update("extract_outcome_state", &[], &["[7, 100, [1796302547255619], 73, true]"]),
+            update("resource_state", &[], &["[100, 1740106662, 4]"]),
+            update("resource_health_state", &[], &["[100, 250000]"]),
+            update("resource_desc", &[], &[r#"[1740106662, "Argent Ore", "", false, 250000]"#]),
+            update("crumb_trail_contribution_lock_state", &[], &["[100, 9]"]),
+            update("prospecting_desc", &[], &[desc.as_str()]),
+            update("prospecting_state", &[], &["[7, 126942728, 9, 12, 12, 13, [0.0], [1796302500000000], 34, 0.0]"]),
+        ]);
+        let g = feed.gather().unwrap();
+        assert_eq!(g.attempts, Some((34, 36)));
+        assert_eq!(g.bar(0.0).unwrap().1, "34 left");
+        // Used up: the prospecting row is deleted, the resource stays.
+        feed.store.apply(&[update("prospecting_state", &["[7, 126942728, 9, 12, 12, 13, [0.0], [1796302500000000], 34, 0.0]"], &[])]);
+        let g = feed.gather().unwrap();
+        assert_eq!(g.attempts, Some((0, 36)));
+        assert!(g.is_dead(0.0));
+        // A new search started: still none left on the old prize.
+        feed.store.apply(&[update("prospecting_state", &[], &["[7, 126942728, 10, 0, 0, 12, [0.0], [1796302600000000], 0, 60.0]"])]);
+        assert_eq!(feed.gather().unwrap().attempts, Some((0, 36)));
+        // An ordinary resource has none.
+        feed.store.apply(&[update("crumb_trail_contribution_lock_state", &["[100, 9]"], &[])]);
+        assert_eq!(feed.gather().unwrap().attempts, None);
     }
 
     #[test]

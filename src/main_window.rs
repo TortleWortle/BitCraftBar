@@ -446,10 +446,11 @@ impl MainWindow {
                     .child(toggle("prospect-turns", "Map turns with the character", settings.prospect_map_turns, |s, v| {
                         s.prospect_map_turns = v
                     }))
-                    .child(toggle("prospect-minimap", "Minimap overlay", settings.minimap_overlay, |s, v| s.minimap_overlay = v)),
+                    .child(toggle("prospect-minimap", "Minimap overlay", settings.minimap_overlay, |s, v| s.minimap_overlay = v))
+                    .child(toggle("prospect-timer", "Time searches", settings.prospect_timer, |s, v| s.prospect_timer = v)),
             )
             .child(div().text_color(theme.secondary).child(
-                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up. The minimap overlay draws the search area over the game's minimap (lock it north up in the game); place it and calibrate its scale from the prospecting window.",
+                "While prospecting, a window with the distance and direction to the estimated next step and a map of where it can be. Estimated from your last ping; the arrow is the direction you last walked. The map is north up, or turns so that direction points up. The minimap overlay draws the search area over the game's minimap (lock it north up in the game); place it and calibrate its scale from the prospecting window. Time searches times each search from its start until the prize appears and shows the average, best and worst in the prospecting window.",
             ))
     }
 

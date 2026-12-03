@@ -7,6 +7,8 @@ use crate::core::types::Rarity;
 
 /// The original user's character; change it with the character search.
 pub const DEFAULT_USER_ID: &str = "648518346633885895";
+/// Finished search times kept per search name.
+pub const PROSPECT_TIMES_KEPT: usize = 100;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -44,6 +46,15 @@ pub struct Settings {
     /// of north up (user request; default off).
     #[serde(default)]
     pub prospect_map_turns: bool,
+    /// Time searches from the start to the prize (user request, shown in
+    /// the prospecting window; default off).
+    #[serde(default)]
+    pub prospect_timer: bool,
+    /// Finished searches' times and steps by search name, for the
+    /// average / best / worst and steps per hour; the last
+    /// `PROSPECT_TIMES_KEPT` each.
+    #[serde(default)]
+    pub prospect_times: std::collections::BTreeMap<String, Vec<crate::core::prospecting::SearchTime>>,
     /// Draw the search area over the game's minimap while prospecting
     /// (user request; default off, needs a calibration first).
     #[serde(default)]
@@ -200,6 +211,8 @@ impl Default for Settings {
             silent_sections: Vec::new(),
             prospect_window: false,
             prospect_map_turns: false,
+            prospect_timer: false,
+            prospect_times: Default::default(),
             minimap_overlay: false,
             minimap_center: None,
             minimap_radius: None,
@@ -313,7 +326,7 @@ mod tests {
     #[test]
     fn prospecting_helpers_off_by_default() {
         for s in [Settings::default(), Settings::parse(b"{}").unwrap()] {
-            assert!(!s.prospect_window && !s.minimap_overlay && !s.prospect_map_turns);
+            assert!(!s.prospect_window && !s.minimap_overlay && !s.prospect_map_turns && !s.prospect_timer);
             assert!(!s.sounds.prospect_spot && !s.sounds.prospect_found);
         }
     }
