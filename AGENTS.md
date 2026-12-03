@@ -172,8 +172,10 @@ the popup; they moved to the main window.
   harvest` / `Ready to collect` / `Done`. Active crafts have no time left
   (the rate-based ETA was removed), so orange crafts show percent too.
   **Claim** (user request; crafts and passive crafts, so also the compact
-  chips' hover): `… · at CSB Port Aurora`, or `at Port Aurora ×2,
-  Hilltop` when a badge spans claims, **only when it matters**
+  chips' hover): `at CSB Port Aurora` on its **own line under the
+  title** (user report: at the end of the line it was cut off at the
+  floating window's edge), or `at Port Aurora ×2, Hilltop` when a badge
+  spans claims, **only when it matters**
   (`badges::Claims`): the character's crafts + passive crafts are in
   more than one claim (then every one is named), or this craft's
   building is ≥ 150 small tiles (`FAR_FROM_CLAIM`; a big claim is ~60

@@ -465,7 +465,7 @@ fn debug_line(m: &Model) -> String {
     );
     let texts = |list: Vec<Badge>| {
         list.iter()
-            .map(|b| format!("{}:{:?} ({})", b.text(), b.state, b.tooltip(m.now)))
+            .map(|b| format!("{}:{:?} ({})", b.text(), b.state, b.tooltip(m.now).replace('\n', " · ")))
             .collect::<Vec<_>>()
             .join(", ")
     };

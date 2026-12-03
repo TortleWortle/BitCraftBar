@@ -117,10 +117,14 @@ impl Badge {
         let mut notes: Vec<&str> = self.details.iter().filter_map(|d| match d { Detail::Note(n) => Some(*n), _ => None }).collect();
         notes.dedup();
         parts.extend(notes.into_iter().map(str::to_string));
-        if let Some(places) = self.places_text() {
-            parts.push(places);
+        // The claim on its own line, under the title (user report: at the
+        // end of the line it was cut off at the floating window's edge).
+        let text = parts.join(" · ");
+        match self.places_text() {
+            Some(places) if text.is_empty() => places,
+            Some(places) => format!("{text}\n{places}"),
+            None => text,
         }
-        parts.join(" · ")
     }
 
     /// "at Port Aurora", "at Port Aurora ×2, Hilltop" (most first).
@@ -445,9 +449,11 @@ mod tests {
             site: site.clone(),
         };
         let b = passive(&[passive_craft(&home), passive_craft(&away), passive_craft(&home)], 0.0, &two);
-        assert_eq!(b[0].tooltip(0.0), "Queued · at Port Aurora ×2, Hilltop");
+        assert_eq!(b[0].tooltip(0.0), "Queued\nat Port Aurora ×2, Hilltop");
         let b = passive(&[passive_craft(&away)], 0.0, &two);
-        assert_eq!(b[0].tooltip(0.0), "Queued · at Hilltop");
+        assert_eq!(b[0].tooltip(0.0), "Queued\nat Hilltop");
+        // The compact chips: the claim under the title.
+        assert_eq!(tier_chips(&b)[0].tooltip(0.0), "Cloth T1 · Queued\nat Hilltop");
         let b = passive(&[passive_craft(&home)], 0.0, &Claims::default());
         assert_eq!(b[0].tooltip(0.0), "Queued");
     }
