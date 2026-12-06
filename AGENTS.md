@@ -753,8 +753,11 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   / `record_position` / `signed_in` read the player's own row by id
   since these lookups add other players' rows.
 - **Mobs alive in the room** (user request: "percent of mobs still alive
-  in current room"): "Mobs 7 / 19 alive · 37%" with a bar of what's
-  left, green "Room cleared" at 0 (`Feed::room_mobs`, any dungeon room).
+  in current room"): labeled **Room**, "7 / 19 alive · 63% cleared"
+  with a bar of the cleared part, green "Cleared (19)" at 0 alive. The
+  percent counts **up to 100% cleared** (user request; it first counted
+  down from 100% alive; `RoomMobs::percent_cleared`). `Feed::room_mobs`,
+  any dungeon room.
   Alive = enemies in the player's room now (`enemy_state` and
   `mobile_entity_state` joined on each other, WHERE dimension = room; dead
   enemies' rows are deleted). Total = the room type's spawn catalog:
@@ -779,8 +782,10 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   character's row always shows); DPS and share stay of the whole fight;
   footer "Claim 1,234 DPS (40%) · group 3,000", "6 of 18".
 - **Window**: header (enemy name, "×3" when the group has seen several,
-  timer, All / Claim, ✕), the final room line, the mobs line, health bar of the live ones together
-  ("2 alive"), the pull line, one bar
+  timer, All / Claim, ✕), the final room line, the **Room** line (mobs),
+  the **In Combat** line (health bar of the fight's live enemies
+  together, "2 alive" / "1 alive" on the right; labels user request,
+  `dps_window::labeled`), the pull line, one bar
   row per player (rank, name, DPS, share of the damage %; bar = DPS / top
   DPS; own row green), **15 rows visible, the rest scrolls**, and the
   player's row pinned below when ranked past 15 (user request). Hover:

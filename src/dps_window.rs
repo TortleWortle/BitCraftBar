@@ -195,24 +195,42 @@ fn presence_line(p: &DungeonPresence, theme: Theme) -> impl IntoElement {
 /// Mobs alive in this room (user request): "Mobs 7 / 19 alive · 37%"
 /// with a bar of what's left, green "Room cleared" at 0.
 fn mobs_line(mobs: &RoomMobs, theme: Theme) -> impl IntoElement {
-    let (text, fraction, color) = match (mobs.alive, mobs.total, mobs.percent_alive()) {
-        (0, Some(_), _) => ("Room cleared".to_string(), 0.0, rgb(SELF_RGB)),
-        (alive, Some(total), Some(pct)) => (format!("Mobs {alive} / {total} alive · {pct:.0}%"), pct / 100.0, rgb(WAITING_RGB)),
-        (alive, _, _) => (format!("Mobs {alive} alive"), 0.0, rgb(WAITING_RGB)),
+    // Counts up to 100% cleared (user request), bar = cleared part.
+    let (text, fraction, color) = match (mobs.alive, mobs.total, mobs.percent_cleared()) {
+        (0, Some(total), _) => (format!("Cleared ({total})"), 1.0, rgb(SELF_RGB)),
+        (alive, Some(total), Some(pct)) => (format!("{alive} / {total} alive · {pct:.0}% cleared"), pct / 100.0, rgb(WAITING_RGB)),
+        (alive, _, _) => (format!("{alive} alive"), 0.0, rgb(WAITING_RGB)),
     };
+    labeled(
+        "Room",
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_none().text_color(if mobs.alive == 0 { color } else { theme.text }).child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(theme.track)
+                    .child(div().h_full().rounded_full().bg(color).w(gpui::relative(fraction.clamp(0.0, 1.0) as f32))),
+            ),
+        theme,
+    )
+}
+
+/// Width of the label column ("Room", "In Combat").
+const LABEL_WIDTH: f32 = 58.0;
+
+/// A row with a label on the left (user request: "Room", "In Combat").
+fn labeled(label: &'static str, content: impl IntoElement, theme: Theme) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap_2()
-        .child(div().flex_none().text_color(if mobs.alive == 0 { color } else { theme.text }).child(text))
-        .child(
-            div()
-                .flex_1()
-                .h(px(4.0))
-                .rounded_full()
-                .bg(theme.track)
-                .child(div().h_full().rounded_full().bg(color).w(gpui::relative(fraction.clamp(0.0, 1.0) as f32))),
-        )
+        .child(div().w(px(LABEL_WIDTH)).flex_none().text_size(px(11.0)).text_color(theme.secondary).child(label))
+        .child(div().flex_1().min_w_0().child(content))
 }
 
 /// Who aggroed it and who hit it first (user request: "I want to know who
@@ -383,8 +401,8 @@ fn fight(
         (_, Some((h, max))) => (format!("{} / {}", group_thousands(h as i64), group_thousands(max as i64)), h / max),
         _ => ("–".to_string(), 0.0),
     };
-    let count = if s.seen() > 1 && alive > 0 { format!("{alive} alive") } else { String::new() };
-    out.push(bar_row(fraction, rgb(HEALTH_RGB), text, count, theme).into_any_element());
+    let count = if alive > 0 { format!("{alive} alive") } else { String::new() };
+    out.push(labeled("In Combat", bar_row(fraction, rgb(HEALTH_RGB), text, count, theme), theme).into_any_element());
     if let Some(line) = pull_line(s) {
         out.push(div().text_size(px(11.0)).text_color(theme.secondary).child(line).into_any_element());
     }

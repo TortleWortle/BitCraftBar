@@ -122,9 +122,11 @@ pub struct RoomMobs {
 }
 
 impl RoomMobs {
-    pub fn percent_alive(&self) -> Option<f64> {
+    /// How much of the room is cleared, 0–100 (user request: count up to
+    /// 100% cleared rather than down from 100% alive).
+    pub fn percent_cleared(&self) -> Option<f64> {
         let total = self.total.filter(|t| *t > 0)?;
-        Some(self.alive as f64 / total as f64 * 100.0)
+        Some(total.saturating_sub(self.alive) as f64 / total as f64 * 100.0)
     }
 }
 
@@ -140,8 +142,10 @@ mod presence_tests {
         assert!(DungeonPresence { in_final: 15, ..p }.everyone());
         assert!(!DungeonPresence { in_final: 0, total: 0, ..p }.everyone());
         let mobs = super::RoomMobs { alive: 7, total: Some(19) };
-        assert!((mobs.percent_alive().unwrap() - 36.84).abs() < 0.01);
-        assert_eq!(super::RoomMobs { alive: 0, total: None }.percent_alive(), None);
+        // 12 of 19 killed.
+        assert!((mobs.percent_cleared().unwrap() - 63.16).abs() < 0.01);
+        assert_eq!(super::RoomMobs { alive: 0, total: Some(19) }.percent_cleared(), Some(100.0));
+        assert_eq!(super::RoomMobs { alive: 0, total: None }.percent_cleared(), None);
     }
 }
 
