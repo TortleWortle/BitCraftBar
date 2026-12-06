@@ -91,6 +91,17 @@ pub struct Position {
     pub dimension: i64,
 }
 
+/// The T7 dungeon boss (Araknir Nest) lowering its defenses: its
+/// "Defenseless" cast (1s lead-in) and buff (15s, armor -100%).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BossWeakness {
+    /// When the cast lands (`attack_timer.scheduled_at`), while it's
+    /// being cast.
+    pub casting_at: Option<f64>,
+    /// The buff's (start, end), the latest one.
+    pub active: Option<(f64, f64)>,
+}
+
 /// Online players in the dungeon the player is in, and in its final
 /// (boss) room (user request: is everyone at the boss?).
 #[derive(Clone, Copy, Debug, PartialEq)]

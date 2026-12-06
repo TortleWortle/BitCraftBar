@@ -23,7 +23,7 @@ use crate::core::prospecting::{self, Prospect};
 use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
-    CraftInfo, Dungeon, DungeonPresence, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
+    BossWeakness, CraftInfo, Dungeon, DungeonPresence, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
     OVERWORLD, RawBuff, Site, TradeOffer, now,
 };
 
@@ -131,6 +131,13 @@ fn tag(v: &Value) -> Option<i64> {
 
 /// Timestamp `[micros since epoch]` or
 /// `{"__timestamp_micros_since_unix_epoch__": micros}` → seconds.
+/// `enemy_desc.enemy_type` of the Araknir Nest, the T7 dungeon's (Araknir
+/// Den) boss; its "Defenseless" combat action and the buff it gives
+/// itself (armor -100% for 15s, 30s cooldown).
+const NEST_ENEMY_TYPE: i64 = 40;
+const DEFENSELESS_ACTION: i64 = 1996470085;
+const DEFENSELESS_BUFF: i64 = 1887542232;
+
 fn date(v: &Value) -> Option<f64> {
     let micros = match v {
         Value::Array(a) => a.first()?.as_f64()?,
@@ -403,6 +410,11 @@ impl Feed {
                 q.insert(format!("SELECT * FROM enemy_desc WHERE enemy_type = {kind}"));
             }
         }
+        // The T7 boss's weakness window: its buffs and queued casts.
+        for nest in self.nests_here() {
+            q.insert(format!("SELECT * FROM active_buff_state WHERE entity_id = {nest}"));
+            q.insert(format!("SELECT * FROM attack_timer WHERE attacker_entity_id = {nest}"));
+        }
         // Trade partner names.
         for row in self.store.rows("trade_session_state") {
             if let Some(id) = row.get(2).and_then(int) {
@@ -664,7 +676,8 @@ impl Feed {
     /// `[buff_id, [start (Unix s)], duration (s), values]`; inactive entries
     /// have start 0. Which are food: [`Self::food_descs`].
     fn buffs(&self) -> Vec<RawBuff> {
-        let Some(row) = self.store.rows("active_buff_state").next() else { return vec![] };
+        // By id: the boss's buffs are in this table too.
+        let Some(row) = self.store.get("active_buff_state", &self.user) else { return vec![] };
         row.get(1).and_then(super::parse_buffs).unwrap_or_default()
     }
 
@@ -780,6 +793,44 @@ impl Feed {
             sizes.filter(|s| !s.is_empty()).map(|s| s.iter().sum::<i64>().max(0) as usize)
         });
         Some(RoomMobs { alive, total: total.map(|t| t.max(alive)) })
+    }
+
+    /// Araknir Nests (the T7 dungeon's boss) in the player's room.
+    fn nests_here(&self) -> Vec<String> {
+        let Some(d) = self.position().map(|p| p.dimension).filter(|_| self.in_dungeon() == Some(true)) else { return vec![] };
+        self.store
+            .rows("enemy_state")
+            .filter(|r| r.get(5).and_then(tag) == Some(NEST_ENEMY_TYPE))
+            .map(|r| key(&r[0]))
+            .filter(|id| self.store.get("mobile_entity_state", id).and_then(|m| m.get(7).and_then(int)) == Some(d))
+            .collect()
+    }
+
+    /// The nest's weakness window (user request): its `attack_timer` =
+    /// [scheduled_id, scheduled_at (sum, 1 = Time), attacker_entity_id,
+    /// defender_entity_id, combat_action_id, …] row for "Defenseless"
+    /// (inserted at the cast, `scheduled_at` = when it lands, 1s lead-in;
+    /// seen for other attacks: rows arrive the lead-in early) and its
+    /// `active_buff_state` "Defenseless" entry (seen live: start + 15s).
+    fn boss_weakness(&self) -> Option<BossWeakness> {
+        let nests = self.nests_here();
+        if nests.is_empty() {
+            return None;
+        }
+        let casting_at = self
+            .store
+            .rows("attack_timer")
+            .filter(|r| r.get(4).and_then(int) == Some(DEFENSELESS_ACTION) && r.get(2).is_some_and(|a| nests.contains(&key(a))))
+            .filter_map(|r| date(r.get(1)?.get(1)?))
+            .reduce(f64::max);
+        let active = nests
+            .iter()
+            .filter_map(|n| self.store.get("active_buff_state", n)?.get(1).and_then(super::parse_buffs))
+            .flatten()
+            .filter(|b| b.id == DEFENSELESS_BUFF)
+            .map(|b| (b.start, b.start + b.duration))
+            .reduce(|a, b| if b.0 > a.0 { b } else { a });
+        Some(BossWeakness { casting_at, active })
     }
 
     /// Players sharing a claim with the character, the character included:
@@ -1376,6 +1427,7 @@ pub struct RegionData {
     pub in_dungeon: Option<bool>,
     pub presence: Option<DungeonPresence>,
     pub room_mobs: Option<RoomMobs>,
+    pub weakness: Option<BossWeakness>,
     /// Players sharing a claim with the character (claims in this region).
     pub claim_mates: Vec<String>,
     pub experience: Option<Vec<(i64, i64)>>,
@@ -1538,6 +1590,7 @@ async fn session(
                     in_dungeon: feed.in_dungeon(),
                     presence: feed.presence(),
                     room_mobs: feed.room_mobs(),
+                    weakness: feed.boss_weakness(),
                     claim_mates: feed.claim_mates(),
                     experience: feed.experience(),
                     stamina: feed.stamina(),
@@ -1954,6 +2007,40 @@ mod tests {
         assert_eq!(feed.in_dungeon(), Some(true));
         // The player's own health isn't the enemy's.
         assert_eq!(feed.health(), Some(300.0));
+    }
+
+    #[test]
+    fn boss_weakness_from_cast_and_buff() {
+        let mut feed = Feed::new("7".into());
+        // The player and the nest (enemy type 40) in boss room 437; row
+        // shapes as seen live in region 17.
+        feed.store.apply(&[
+            update("mobile_entity_state", &[], &[
+                "[7, 1, 0, 1, 1, 1, 1, 437, false, 0, 0, 0]",
+                "[60, 1, 0, 12500, 13000, 12500, 13000, 437, false, 0, 0, 0]",
+            ]),
+            update("combat_dimension_state", &[], &["[437]"]),
+            update("enemy_state", &[], &["[60, 59, 8, [0, []], [0], [40, []]]"]),
+            update("active_buff_state", &[], &[
+                "[7, [[1887542232, [5], 15, [-1.0]]]]",
+                "[60, [[1887542232, [1796531819], 15, [-1.0]], [285775040, [1796531809], 5, [-0.5]]]]",
+            ]),
+        ]);
+        let wanted = feed.wanted_lookups();
+        assert!(wanted.contains("SELECT * FROM active_buff_state WHERE entity_id = 60"));
+        assert!(wanted.contains("SELECT * FROM attack_timer WHERE attacker_entity_id = 60"));
+        assert_eq!(
+            feed.boss_weakness(),
+            Some(BossWeakness { casting_at: None, active: Some((1796531819.0, 1796531834.0)) })
+        );
+        // The player's own buffs aren't mixed up with the nest's.
+        assert_eq!(feed.buffs().len(), 1);
+        // Casting: the timer lands 1s later; other attacks don't count.
+        feed.store.apply(&[update("attack_timer", &[], &[
+            "[1, [1, [1796531900000000]], 60, 60, 1996470085, [2, []], [2, []]]",
+            "[2, [1, [1796531901000000]], 60, 7, 341023858, [2, []], [1, []]]",
+        ])]);
+        assert_eq!(feed.boss_weakness().and_then(|w| w.casting_at), Some(1796531900.0));
     }
 
     #[test]

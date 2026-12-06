@@ -143,6 +143,9 @@ pub struct SoundSettings {
     /// searches) / a step uncovered (user request).
     pub prospect_spot: bool,
     pub prospect_found: bool,
+    /// The T7 dungeon boss (Araknir Nest) turns defenseless (user
+    /// request).
+    pub boss_weakness: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -158,6 +161,7 @@ impl Default for SoundSettings {
             dungeon_respawned: false,
             prospect_spot: false,
             prospect_found: false,
+            boss_weakness: false,
             volume: 0.5,
         }
     }

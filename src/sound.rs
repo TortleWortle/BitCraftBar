@@ -32,6 +32,9 @@ pub enum Sound {
     /// Prospecting: a step was uncovered: a cheerful major arpeggio up to
     /// a bright high note.
     ProspectFound,
+    /// The T7 boss lowers its defenses: three fast, bright, insistent
+    /// notes.
+    BossWeakness,
 }
 
 impl Sound {
@@ -46,6 +49,7 @@ impl Sound {
             Sound::EscapedFish => &[(659.3, 0.0, 0.1), (784.0, 0.06, 0.1), (987.8, 0.12, 0.1), (1318.5, 0.18, 0.55)],
             Sound::DungeonRespawned => &[(523.3, 0.0, 0.25), (784.0, 0.18, 0.25), (659.3, 0.36, 0.25), (1046.5, 0.54, 0.6)],
             Sound::ProspectSpot => &[(1046.5, 0.0, 0.3), (1046.5, 0.32, 0.5)],
+            Sound::BossWeakness => &[(1318.5, 0.0, 0.12), (1318.5, 0.13, 0.12), (1760.0, 0.26, 0.45)],
             Sound::ProspectFound => &[
                 (523.3, 0.0, 0.14),
                 (659.3, 0.08, 0.14),

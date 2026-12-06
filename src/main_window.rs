@@ -335,6 +335,12 @@ impl MainWindow {
                 prefs.prospect_found,
                 |p, v| p.prospect_found = v,
             ))
+            .child(toggle(
+                "snd-boss-weakness",
+                "T7 boss (Araknir Nest) defenseless, ~1s before when seen coming",
+                prefs.boss_weakness,
+                |p, v| p.boss_weakness = v,
+            ))
             .child(
                 div()
                     .flex()

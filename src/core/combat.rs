@@ -12,6 +12,39 @@
 
 use std::collections::HashMap;
 
+use super::types::BossWeakness;
+
+/// Sound cue for the boss's weakness window (user request: a sound when
+/// it activates, 1s before if it can be seen coming). Fires once per
+/// window: at the cast (seen ~1s early) or, when the cast wasn't seen, when
+/// the buff starts.
+#[derive(Debug, Default)]
+pub struct WeaknessCue {
+    /// When the last alerted window started.
+    last: Option<f64>,
+}
+
+/// A start this close to the last alerted one is the same window (the
+/// cast's landing time vs the buff's start; the cooldown is 30s).
+const SAME_WINDOW: f64 = 20.0;
+/// A buff that started longer ago than this is old news (entering the
+/// room mid-window, app start); leaves room for clock differences.
+const FRESH: f64 = 10.0;
+
+impl WeaknessCue {
+    pub fn update(&mut self, weakness: Option<&BossWeakness>, now: f64) -> bool {
+        let Some(w) = weakness else { return false };
+        let Some(at) = w.casting_at.or(w.active.filter(|(_, end)| *end > now).map(|(start, _)| start)) else {
+            return false;
+        };
+        if self.last.is_some_and(|last| (last - at).abs() < SAME_WINDOW) {
+            return false;
+        }
+        self.last = Some(at);
+        at > now - FRESH
+    }
+}
+
 /// Contribution is per mille of the enemy's max health.
 pub const FULL_CONTRIBUTION: f64 = 1000.0;
 /// An enemy first seen with more than this much contribution (‰) already
@@ -406,6 +439,25 @@ mod tests {
                 .collect(),
             threat: Vec::new(),
         }
+    }
+
+    #[test]
+    fn weakness_cue_once_per_window() {
+        let mut cue = WeaknessCue::default();
+        let cast = |at| BossWeakness { casting_at: Some(at), active: None };
+        let buff = |start: f64| BossWeakness { casting_at: None, active: Some((start, start + 15.0)) };
+        // An old window (app start, entering the room): nothing.
+        assert!(!cue.update(Some(&buff(70.0)), 100.0));
+        assert!(!cue.update(None, 100.0));
+        // The cast is seen 1s early: alert; the buff that follows is the
+        // same window.
+        assert!(cue.update(Some(&cast(131.0)), 130.0));
+        assert!(!cue.update(Some(&buff(131.1)), 131.2));
+        // Next window, cast not seen: alert on the buff.
+        assert!(cue.update(Some(&buff(162.0)), 162.3));
+        assert!(!cue.update(Some(&buff(162.0)), 165.0));
+        // Expired buff: nothing.
+        assert!(!cue.update(Some(&buff(162.0)), 180.0));
     }
 
     #[test]

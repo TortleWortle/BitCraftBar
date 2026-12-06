@@ -805,6 +805,41 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   cleared when the character is out); setting off or removing the
   character also closes it.
 
+## T7 boss weakness
+
+User request: "detect the weakness buff for the final boss of the T7
+dungeon … a sound alert for when it activates (if possible to detect
+earlier do a sound alert 1 second before)". The T7 dungeon (Araknir Den)
+boss is the **Araknir Nest** (`enemy_desc` type 40; 25,000 health, armor
+50,000, regen 1,000). Its combat action **Defenseless** (1996470085:
+lead-in 1.0s, cooldown 30s, self-targeted, "the nest lowers it's
+defenses") gives it the buff **Defenseless** (1887542232: 15s, stat 7
+(armor) -100%). (The "Exposed Weakness" buffs in `buff_desc` are a
+player dagger ability's and the Immortal / Captain cleaves', not this.)
+
+- **Activation**: the nest's `active_buff_state` row (public, lookup
+  per nest in the player's room) holds the buff with its start (Unix s);
+  seen live in region 17 (room 437). `Feed::buffs` reads the player's
+  own row by id since this adds the nest's.
+- **1s early**: `attack_timer` (public) gets a row when an attack is
+  cast, `scheduled_at` = when it lands (cast + lead-in), deleted then.
+  Seen for Bite (0.7s lead-in): rows arrived 0.5–0.7s before landing. So
+  a Defenseless row (lookup `attack_timer WHERE attacker_entity_id =
+  <nest>`) should arrive ~1s early. **Unverified for Defenseless** (no
+  fight seen; whether self-targeted casts get a timer row is unknown); if
+  it doesn't, the buff start still alerts, right as it activates. The
+  user confirmed the alert works in a fight (whether it came early or at
+  activation wasn't reported).
+  Predicting from the 30s cooldown was left out: the AI needn't cast it
+  the moment it's ready.
+- **Cue** (`combat::WeaknessCue`, tested): one sound per window, at the
+  cast when seen, else at the buff's start; the same window is matched
+  within 20s (cast landing vs buff start), a buff started > 10s ago
+  (entering mid-window, clock skew margin) or expired doesn't sound.
+  Only while in a dungeon room with a nest. Sound setting
+  `boss_weakness` (main window *Sounds*, default off), muted per
+  character like the others. No notification, nothing on screen.
+
 ## Status rules
 
 Colors: green = healthy, orange = warning, red = alert. Overall = worst report.
@@ -936,7 +971,8 @@ when **another player starts a trade** (user request; with the
 (with its notification, once per dungeon however many characters are
 near it), and two **prospecting** cues (user request, "optionally"; no
 notification, see Prospecting): **on the next step's spot** and **step
-found**. The **escaped fish** sound (four quick
+found**, and the **T7 boss turning defenseless** (user request; see T7
+boss weakness). The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
 which is switched per rarity (see Notifications).
 Each is a checkbox (all off by default) and applies to every character;
@@ -949,7 +985,8 @@ Sounds are synthesized chimes (`src/sound.rs`, sine notes with decay; no
 sound files): two low knocks + a higher note = resource depleted,
 three quick rising notes = trade request, a bell up, down, then up an
 octave = dungeon respawned, a soft high double ping = on the prospecting
-spot, a major arpeggio up to a bright high note = prospecting step found
+spot, two quick high notes and a higher one = T7 boss defenseless,
+a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
 food, three pulses = idle. Played with **rodio** (no default features, so
@@ -1128,7 +1165,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter) | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs and casts | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`

@@ -94,6 +94,7 @@ pub struct Model {
     located_ping: Option<Prospect>,
     /// Prospecting sound cues ("right spot", "found").
     prospect_cues: prospecting::Cues,
+    weakness_cue: crate::core::combat::WeaknessCue,
     /// Times searches from step 0 to the prize (setting `prospect_timer`).
     pub prospect_timer: prospecting::Stopwatch,
     /// Gather target whose death was handled (alerted or skipped).
@@ -180,6 +181,7 @@ impl Model {
             heading: Heading::default(),
             located_ping: None,
             prospect_cues: prospecting::Cues::default(),
+            weakness_cue: Default::default(),
             prospect_timer: prospecting::Stopwatch::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
@@ -339,6 +341,10 @@ impl Model {
                 self.in_dungeon = player.as_ref().is_some_and(|p| p.in_dungeon && p.signed_in);
                 self.presence = player.as_ref().and_then(|p| p.presence).filter(|_| self.in_dungeon);
                 self.room_mobs = player.as_ref().and_then(|p| p.room_mobs).filter(|_| self.in_dungeon);
+                let weakness = player.as_ref().and_then(|p| p.weakness).filter(|_| self.in_dungeon);
+                if self.weakness_cue.update(weakness.as_ref(), now) {
+                    self.sounds.push(Sound::BossWeakness);
+                }
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 if let Some(p) = self.prospect.as_mut() {

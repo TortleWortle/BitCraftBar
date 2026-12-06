@@ -116,6 +116,8 @@ pub struct RelayPlayer {
     pub presence: Option<crate::core::types::DungeonPresence>,
     /// Mobs alive in the player's dungeon room.
     pub room_mobs: Option<crate::core::types::RoomMobs>,
+    /// The T7 boss's weakness window, when it's in the player's room.
+    pub weakness: Option<crate::core::types::BossWeakness>,
     /// The resource last hit (`extract_outcome_state` target).
     pub gather: Option<Gather>,
     /// The current prospecting search, with the next step's estimate.
@@ -339,6 +341,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 in_dungeon: d.in_dungeon.unwrap_or(false),
                 presence: d.presence,
                 room_mobs: d.room_mobs,
+                weakness: d.weakness,
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
             })
