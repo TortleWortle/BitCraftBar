@@ -17,7 +17,7 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 
-use crate::core::combat::{FULL_CONTRIBUTION, MeterRow, Segment};
+use crate::core::combat::{MeterRow, Segment};
 use crate::core::types::{group_thousands, now};
 use crate::ui::{AppState, Theme};
 
@@ -173,8 +173,16 @@ impl Render for DpsWindow {
         let state = self.state.read(cx);
         let Some(m) = state.character(&self.user_id) else { return div().into_any_element() };
         let now = now();
-        let segment = m.dps.segment.as_ref();
-        let title = segment.and_then(|s| s.name.clone()).unwrap_or_else(|| "DPS meter".into());
+        let segment = m.dps.segment();
+        // Several of a type in the room are one group: "Starseeker
+        // Skirmisher ×3".
+        let title = match segment {
+            Some(s) => {
+                let name = s.name.clone().unwrap_or_else(|| "Enemy".into());
+                if s.seen() > 1 { format!("{name} ×{}", s.seen()) } else { name }
+            }
+            None => "DPS meter".into(),
+        };
         let title = if state.characters.len() > 1 { format!("{} · {title}", m.name()) } else { title };
 
         let close_state = self.state.clone();
@@ -254,13 +262,16 @@ impl Render for DpsWindow {
 /// further down) and the group's DPS.
 fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
-    let health = match (s.ended_at, s.health, s.max_health) {
-        (Some(_), _, _) => ("Defeated".to_string(), 0.0),
-        (None, Some(h), Some(max)) => (format!("{} / {}", group_thousands(h as i64), group_thousands(max as i64)), h / max),
-        (None, Some(h), None) => (group_thousands(h as i64), 1.0),
+    // Health of the live ones together; how many are alive when several.
+    let alive = s.alive();
+    let (text, fraction) = match (alive, s.health()) {
+        (0, _) if s.seen() > 1 => (format!("All {} defeated", s.seen()), 0.0),
+        (0, _) => ("Defeated".to_string(), 0.0),
+        (_, Some((h, max))) => (format!("{} / {}", group_thousands(h as i64), group_thousands(max as i64)), h / max),
         _ => ("–".to_string(), 0.0),
     };
-    out.push(bar_row(health.1, rgb(HEALTH_RGB), health.0, String::new(), theme).into_any_element());
+    let count = if s.seen() > 1 && alive > 0 { format!("{alive} alive") } else { String::new() };
+    out.push(bar_row(fraction, rgb(HEALTH_RGB), text, count, theme).into_any_element());
     if s.joined_late {
         out.push(
             div()
@@ -284,12 +295,11 @@ fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElemen
             _ => 0.0,
         };
         let value = r.dps.map_or_else(|| format!("{:.1}‰", r.counted), dps_string);
-        let share = format!("{:.1}%", r.contribution / FULL_CONTRIBUTION * 100.0);
-        let tip = format!(
-            "{}{} · {share} of its health in total (contribution)",
-            r.damage.map_or(String::new(), |d| format!("{} damage", group_thousands(d.round() as i64))),
-            if r.damage.is_some() { " this fight" } else { "" },
-        );
+        let share = format!("{:.1}%", r.share * 100.0);
+        let tip = match r.damage {
+            Some(d) => format!("{} damage · {share} of all damage", group_thousands(d.round() as i64)),
+            None => format!("{share} of all damage"),
+        };
         let color = rgb(if r.is_self { SELF_RGB } else { OTHERS_RGB });
         div()
             .id(gpui::SharedString::from(format!("row-{}", r.player)))

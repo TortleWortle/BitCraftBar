@@ -690,21 +690,34 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   minimum 0, loot weighted by contribution). `threat_state` = [entity_id,
   owner (enemy), target (player), threat] (aggro). `enemy_state` status
   (idle / fighting / retreating …), `health_state` for the enemy's health.
-- **Segment** (`DpsMeter`): shows one fight. Picked by: fights the player
-  has hit over others', then the biggest max health (the boss over its
-  adds); a running fight is only replaced by a higher one. When the
-  enemy's rows go, it's "Defeated" and the timer freezes at the last hit;
-  kept until a fight of the player's starts, or 30s for others' fights
-  (`ENDED_HOLD`). First seen with ≤ 30‰ done = a fresh pull (starts one
-  hit earlier); more = **joined late**: only contribution after first
-  sight counts (shown as a note). DPS = damage counted / segment time
+- **Groups** (`DpsMeter`, user request: "all damage done to a starseeker
+  skirmisher would count as a sum for that room instead of individual
+  entity"): inside a dungeon room, enemies of the same type
+  (`enemy_desc.enemy_type`) are one group, keyed room (dimension) + type
+  (`combat::group_key`); outside a room every enemy is its own (else the
+  overworld would sum every deer ever hit). A group keeps its dead
+  enemies' damage; a new enemy of the type in the room joins it again.
+  Room groups are forgotten once the player is in another room and they
+  aren't shown. Damage per player = Σ over the group's enemies of
+  contribution × that enemy's max health / 1000; share = of everyone's
+  damage to the group.
+- **Which group shows**: the player's own fight (hit a live enemy of it)
+  over others', then the biggest max health (the boss over its adds); a
+  running group is only replaced by a higher one. When its last live
+  enemy goes, it's "Defeated" ("All 3 defeated"); kept until a fight of
+  the player's starts, or 30s for others' fights (`ENDED_HOLD`).
+- **Time**: only stretches with a live enemy count (gaps between pulls
+  of a group don't lower its DPS); a stretch ends at its last hit, a
+  fresh one starts one hit before the first row. DPS = damage / that time
   (WoW's "effective" DPS: everyone over the same time, so DPS order =
-  damage order).
-- **Window**: header (enemy name, timer, ✕), enemy health bar, one bar
-  row per player (rank, name, DPS, total contribution %; bar = DPS / top
+  damage order). An enemy first seen with > 30‰ done = **joined late**:
+  only its contribution after first sight counts (shown as a note).
+- **Window**: header (enemy name, "×3" when the group has seen several,
+  timer, ✕), health bar of the live ones together ("2 alive"), one bar
+  row per player (rank, name, DPS, share of the damage %; bar = DPS / top
   DPS; own row green), **15 rows visible, the rest scrolls**, and the
   player's row pinned below when ranked past 15 (user request). Hover:
-  damage this fight + contribution. Footer: group DPS, player count.
+  damage + share. Footer: group DPS, player count.
   Always on top, no focus, movable, position saved per character
   (`dps_origin`).
 - **When**: setting `dps_meter` (main window *DPS meter*, default

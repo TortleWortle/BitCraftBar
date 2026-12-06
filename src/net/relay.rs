@@ -897,12 +897,10 @@ impl Feed {
             let (Some(player), Some(enemy), Some(value)) = (row.get(1), row.get(2), row.get(3).and_then(Value::as_f64)) else { continue };
             let (player, enemy) = (key(player), key(enemy));
             let fight = fights.entry(enemy.clone()).or_insert_with(|| {
-                let desc = self
-                    .store
-                    .get("enemy_state", &enemy)
-                    .and_then(|e| e.get(5).and_then(tag))
-                    .and_then(|kind| self.store.get("enemy_desc", &kind.to_string()));
+                let kind = self.store.get("enemy_state", &enemy).and_then(|e| e.get(5).and_then(tag));
+                let desc = kind.and_then(|kind| self.store.get("enemy_desc", &kind.to_string()));
                 Fight {
+                    kind,
                     name: desc.and_then(|d| d.get(1)?.as_str().map(str::to_string)),
                     max_health: desc.and_then(|d| d.get(12)?.as_f64()).filter(|h| *h > 0.0),
                     health: self.store.get("health_state", &enemy).and_then(|h| h.get(2)?.as_f64()),
@@ -1754,6 +1752,7 @@ mod tests {
         assert_eq!(fights.len(), 1);
         let f = &fights[0];
         assert_eq!((f.name.as_deref(), f.max_health, f.health), (Some("Starseeker Captain"), Some(2500.0), Some(2000.0)));
+        assert_eq!(f.kind, Some(61));
         let mut c: Vec<_> = f.contributions.iter().map(|c| (c.player.as_str(), c.name.as_deref(), c.value)).collect();
         c.sort_by(|a, b| a.0.cmp(b.0));
         assert_eq!(c, [("7", None, 120.5), ("9", Some("Other"), 80.0)]);

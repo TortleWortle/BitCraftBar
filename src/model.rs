@@ -361,7 +361,11 @@ impl Model {
             NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
             NetEvent::Dungeons(list) => self.handle_dungeons(list),
-            NetEvent::Fights(fights) => self.dps.update(&self.user_id, &fights, now),
+            NetEvent::Fights(fights) => {
+                // Same enemy type in one dungeon room = one group.
+                let room = self.position.filter(|_| self.in_dungeon).map(|p| p.dimension);
+                self.dps.update(&self.user_id, &fights, room, now);
+            }
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();
