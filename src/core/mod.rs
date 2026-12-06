@@ -1,6 +1,7 @@
 //! Platform-independent logic: status rules and trackers (no GPUI, no I/O).
 
 pub mod badges;
+pub mod combat;
 pub mod dungeons;
 pub mod minimap;
 pub mod placeables;

@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::core::combat::Fight;
 use crate::core::placeables::Placeable;
 use crate::core::prospecting::Prospect;
 use crate::core::types::{
@@ -65,6 +66,9 @@ pub enum NetEvent {
     EscapedFish(Vec<EscapedFish>),
     /// Dungeon entrances (all regions, by id), on change.
     Dungeons(Vec<Dungeon>),
+    /// Enemies being fought with every player's contribution (all
+    /// regions, by enemy), on change (DPS meter).
+    Fights(Vec<Fight>),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -103,6 +107,8 @@ pub struct RelayPlayer {
     pub health: Option<f64>,
     /// `mobile_entity_state` location (x, z), for "moved recently".
     pub position: Option<Position>,
+    /// In a dungeon room (`combat_dimension_state`): the DPS meter opens.
+    pub in_dungeon: bool,
     /// The resource last hit (`extract_outcome_state` target).
     pub gather: Option<Gather>,
     /// The current prospecting search, with the next step's estimate.
@@ -252,6 +258,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_market: Option<Vec<MarketCollect>> = None;
     let mut last_fish: Option<Vec<EscapedFish>> = None;
     let mut last_dungeons: Option<Vec<Dungeon>> = None;
+    let mut last_fights: Option<Vec<Fight>> = None;
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -321,6 +328,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 stats: d.stats.clone(),
                 health: d.health,
                 position: d.position,
+                in_dungeon: d.in_dungeon.unwrap_or(false),
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
             })
@@ -378,6 +386,14 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_dungeons.as_ref() != Some(&dungeons) {
             emit(NetEvent::Dungeons(dungeons.clone()));
             last_dungeons = Some(dungeons);
+        }
+        // Enemies stay in their region (the dungeon's).
+        let mut fights: Vec<Fight> = data.values().flat_map(|d| d.fights.clone()).collect();
+        fights.sort_by(|a, b| a.enemy.cmp(&b.enemy));
+        fights.dedup_by(|a, b| a.enemy == b.enemy);
+        if last_fights.as_ref() != Some(&fights) {
+            emit(NetEvent::Fights(fights.clone()));
+            last_fights = Some(fights);
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if !descs.is_empty() && descs != last_descs {

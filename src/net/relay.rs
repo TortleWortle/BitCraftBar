@@ -16,6 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
+use crate::core::combat::{Contribution, Fight};
 use crate::core::placeables::{self, Category, Interaction, Placeable};
 use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
@@ -267,6 +268,13 @@ impl Feed {
             q.push(format!("SELECT {table}.* FROM {table} JOIN dungeon_state ON {table}.entity_id = dungeon_state.entity_id"));
         }
         q.push("SELECT interior_player_count_state.* FROM interior_player_count_state JOIN dungeon_state ON interior_player_count_state.dimension_network_entity_id = dungeon_state.entity_id".to_string());
+        // DPS meter: every player's contribution to the enemies the
+        // character has hit (`contribution_state`, deleted when the enemy
+        // dies).
+        // Combat dimensions (dungeon rooms; ~12 per region): the meter
+        // window opens while the player is in one.
+        q.push("SELECT * FROM combat_dimension_state".to_string());
+        q.push(format!("SELECT c2.* FROM contribution_state c2 JOIN contribution_state c ON c2.enemy_entity_id = c.enemy_entity_id WHERE c.player_entity_id = {u}"));
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_REGEN_TYPE}"));
         q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_BUFFS_TYPE}"));
         q
@@ -333,6 +341,28 @@ impl Feed {
         for row in self.store.rows("dungeon_state") {
             if let Some(id) = self.store.get("building_state", &key(&row[0])).and_then(|b| b.get(3).and_then(int)) {
                 q.insert(format!("SELECT * FROM interior_network_desc WHERE building_id = {id}"));
+            }
+        }
+        // DPS meter: inside a dungeon room (or any interior), every fight
+        // there, so the boss is seen from the pull, not only from the
+        // player's first hit. Then per enemy its type and health, per type
+        // its name and max health, per player their name.
+        if let Some(d) = self.position().map(|p| p.dimension).filter(|d| *d != OVERWORLD) {
+            q.insert(format!("SELECT contribution_state.* FROM contribution_state JOIN mobile_entity_state ON contribution_state.enemy_entity_id = mobile_entity_state.entity_id WHERE mobile_entity_state.dimension = {d}"));
+        }
+        let user = self.user.parse::<i64>().ok();
+        for row in self.store.rows("contribution_state") {
+            if let Some(enemy) = row.get(2).and_then(int) {
+                q.insert(format!("SELECT * FROM enemy_state WHERE entity_id = {enemy}"));
+                q.insert(format!("SELECT * FROM health_state WHERE entity_id = {enemy}"));
+            }
+            if let Some(player) = row.get(1).and_then(int).filter(|p| Some(*p) != user) {
+                q.insert(format!("SELECT * FROM player_username_state WHERE entity_id = {player}"));
+            }
+        }
+        for row in self.store.rows("enemy_state") {
+            if let Some(kind) = row.get(5).and_then(tag) {
+                q.insert(format!("SELECT * FROM enemy_desc WHERE enemy_type = {kind}"));
             }
         }
         // Trade partner names.
@@ -632,15 +662,24 @@ impl Feed {
     /// `health_state` = [entity_id, last_health_decrease_timestamp, health,
     /// died_timestamp]; max health is stats value 0.
     fn health(&self) -> Option<f64> {
-        self.store.rows("health_state").next()?.get(2)?.as_f64()
+        // By id: the DPS meter's lookups add enemies' rows.
+        self.store.get("health_state", &self.user)?.get(2)?.as_f64()
     }
 
     /// `mobile_entity_state` = [entity_id, chunk_index, timestamp,
     /// location_x, location_z, destination_x, destination_z, dimension,
     /// is_walking, …]: current position, for movement detection.
     fn position(&self) -> Option<Position> {
-        let row = self.store.rows("mobile_entity_state").next()?;
+        // By id (only the player's row is subscribed, but to be safe).
+        let row = self.store.get("mobile_entity_state", &self.user)?;
         Some(Position { x: row.get(3).and_then(int)?, z: row.get(4).and_then(int)?, dimension: row.get(7).and_then(int)? })
+    }
+
+    /// The player is in a combat dimension (`combat_dimension_state` =
+    /// [dimension_id]: dungeon rooms). None without a position.
+    fn in_dungeon(&self) -> Option<bool> {
+        let d = self.position()?.dimension;
+        Some(d != OVERWORLD && self.store.get("combat_dimension_state", &d.to_string()).is_some())
     }
 
     /// Remembers the current position with the time the player last moved
@@ -842,6 +881,39 @@ impl Feed {
                 })
             })
             .collect()
+    }
+
+    /// Enemies being fought, for the DPS meter: `contribution_state` =
+    /// [entity_id, player_entity_id, enemy_entity_id, contribution (‰ of
+    /// the enemy's max health)], the enemy's `enemy_state` = [entity_id,
+    /// herd_entity_id, direction, status, last_ranged_attack_timestamp,
+    /// enemy_type (sum; tag = `enemy_desc.enemy_type`)] → `enemy_desc` =
+    /// [enemy_type, name, …, max_health (12), …], `health_state` = [entity_id,
+    /// last_health_decrease_timestamp, health, died_timestamp], players'
+    /// names from `player_username_state`.
+    fn fights(&self) -> Vec<Fight> {
+        let mut fights: std::collections::BTreeMap<String, Fight> = std::collections::BTreeMap::new();
+        for row in self.store.rows("contribution_state") {
+            let (Some(player), Some(enemy), Some(value)) = (row.get(1), row.get(2), row.get(3).and_then(Value::as_f64)) else { continue };
+            let (player, enemy) = (key(player), key(enemy));
+            let fight = fights.entry(enemy.clone()).or_insert_with(|| {
+                let desc = self
+                    .store
+                    .get("enemy_state", &enemy)
+                    .and_then(|e| e.get(5).and_then(tag))
+                    .and_then(|kind| self.store.get("enemy_desc", &kind.to_string()));
+                Fight {
+                    name: desc.and_then(|d| d.get(1)?.as_str().map(str::to_string)),
+                    max_health: desc.and_then(|d| d.get(12)?.as_f64()).filter(|h| *h > 0.0),
+                    health: self.store.get("health_state", &enemy).and_then(|h| h.get(2)?.as_f64()),
+                    enemy,
+                    contributions: Vec::new(),
+                }
+            });
+            let name = self.store.get("player_username_state", &player).and_then(|u| u.get(1)?.as_str().map(str::to_string));
+            fight.contributions.push(Contribution { player, name, value });
+        }
+        fights.into_values().collect()
     }
 
     /// Building name via `building_state` → `building_desc`.
@@ -1124,6 +1196,7 @@ pub struct RegionData {
     pub stats: Option<Vec<f64>>,
     pub health: Option<f64>,
     pub position: Option<Position>,
+    pub in_dungeon: Option<bool>,
     pub experience: Option<Vec<(i64, i64)>>,
     pub stamina: Option<f64>,
     pub satiation: Option<f64>,
@@ -1135,6 +1208,8 @@ pub struct RegionData {
     pub market: Option<MarketCollect>,
     pub escaped_fish: Vec<EscapedFish>,
     pub dungeons: Vec<Dungeon>,
+    /// Enemies with contribution rows (DPS meter).
+    pub fights: Vec<Fight>,
 }
 
 pub enum RegionUpdate {
@@ -1279,6 +1354,7 @@ async fn session(
                     stats: feed.stats(),
                     health: feed.health(),
                     position: feed.position(),
+                    in_dungeon: feed.in_dungeon(),
                     experience: feed.experience(),
                     stamina: feed.stamina(),
                     satiation: feed.satiation(),
@@ -1289,6 +1365,7 @@ async fn session(
                     market: feed.market(region),
                     escaped_fish: feed.escaped_fish(),
                     dungeons: feed.dungeons(),
+                    fights: feed.fights(),
                 }));
                 first_data = false;
             },
@@ -1647,6 +1724,44 @@ mod tests {
         let wanted = feed.wanted_lookups();
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 9"));
         assert!(wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 8"));
+    }
+
+    #[test]
+    fn fights_with_names_and_max_health() {
+        let mut feed = Feed::new("7".into());
+        feed.store.apply(&[
+            // Inside a dungeon room (dimension 382).
+            update("mobile_entity_state", &[], &["[7, 1, 1700000000000, 3502, 49000, 3502, 49000, 382, false, 0, 0, 0]"]),
+            update("health_state", &[], &["[7, [0], 300.0, 0]", "[50, [0], 2000.0, 0]"]),
+            // Seen live: contribution in ‰ of max health.
+            update("contribution_state", &[], &["[1, 7, 50, 120.5]", "[2, 9, 50, 80.0]"]),
+            update("enemy_state", &[], &["[50, 0, 0, [5, {}], [0], [61, {}]]"]),
+            update("enemy_desc", &[], &["[61, \"Starseeker Captain\", 0, 0, [], \"\", 0, 0, 1.0, 0, 0, 0, 2500]"]),
+            update("player_username_state", &[], &["[9, \"Other\"]"]),
+        ]);
+        let wanted = feed.wanted_lookups();
+        for q in [
+            "SELECT contribution_state.* FROM contribution_state JOIN mobile_entity_state ON contribution_state.enemy_entity_id = mobile_entity_state.entity_id WHERE mobile_entity_state.dimension = 382",
+            "SELECT * FROM enemy_state WHERE entity_id = 50",
+            "SELECT * FROM health_state WHERE entity_id = 50",
+            "SELECT * FROM enemy_desc WHERE enemy_type = 61",
+            "SELECT * FROM player_username_state WHERE entity_id = 9",
+        ] {
+            assert!(wanted.contains(q), "{q}");
+        }
+        assert!(!wanted.contains("SELECT * FROM player_username_state WHERE entity_id = 7"));
+        let fights = feed.fights();
+        assert_eq!(fights.len(), 1);
+        let f = &fights[0];
+        assert_eq!((f.name.as_deref(), f.max_health, f.health), (Some("Starseeker Captain"), Some(2500.0), Some(2000.0)));
+        let mut c: Vec<_> = f.contributions.iter().map(|c| (c.player.as_str(), c.name.as_deref(), c.value)).collect();
+        c.sort_by(|a, b| a.0.cmp(b.0));
+        assert_eq!(c, [("7", None, 120.5), ("9", Some("Other"), 80.0)]);
+        assert_eq!(feed.in_dungeon(), Some(false));
+        feed.store.apply(&[update("combat_dimension_state", &[], &["[382]"])]);
+        assert_eq!(feed.in_dungeon(), Some(true));
+        // The player's own health isn't the enemy's.
+        assert_eq!(feed.health(), Some(300.0));
     }
 
     #[test]

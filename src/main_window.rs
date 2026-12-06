@@ -454,6 +454,38 @@ impl MainWindow {
             ))
     }
 
+    /// DPS meter (user request): off by default; opens by itself in a
+    /// dungeon. The note under the toggle is the user's own wording.
+    fn dps_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
+        let on = state.settings.dps_meter;
+        let st = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(section_title("DPS meter"))
+            .child(
+                div()
+                    .id("dps-meter")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(checkbox(on, theme))
+                    .child("Show the DPS meter in dungeons")
+                    .on_click(move |_, _, cx: &mut App| {
+                        st.update(cx, |s, cx| {
+                            s.settings.dps_meter = !on;
+                            s.settings.save();
+                            cx.notify();
+                        })
+                    }),
+            )
+            .child(div().text_color(theme.secondary).child(
+                "By using this feature I acknowledge that Tony's tool is probably better and more thought out, as this project is currently still slop",
+            ))
+    }
+
     /// Escaped fish alerts (user request): one checkbox per rarity the
     /// fish awards, each switching its notification and sound.
     fn fish_alerts(&self, alerts: &FishAlerts, theme: Theme) -> impl IntoElement {
@@ -714,6 +746,7 @@ impl Render for MainWindow {
         body.push(self.section_settings(&state.settings, theme).into_any_element());
         body.push(divider(theme).into_any_element());
         body.push(self.prospect_setting(state, theme).into_any_element());
+        body.push(self.dps_setting(state, theme).into_any_element());
         body.push(divider(theme).into_any_element());
         body.push(self.fish_alerts(&state.settings.escaped_fish, theme).into_any_element());
         body.push(divider(theme).into_any_element());

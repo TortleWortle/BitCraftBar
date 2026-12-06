@@ -70,6 +70,9 @@ pub struct Settings {
     /// redo after zooming).
     #[serde(default)]
     pub minimap_scale: Option<f64>,
+    /// DPS meter window while in a dungeon (user request; default off).
+    #[serde(default)]
+    pub dps_meter: bool,
 }
 
 fn default_dungeon_range() -> u32 {
@@ -104,6 +107,10 @@ pub struct CharacterSettings {
     /// coordinates), kept when the user moves it.
     #[serde(default)]
     pub prospect_origin: Option<(f32, f32)>,
+    /// Its DPS meter window's position (top-left, logical screen
+    /// coordinates).
+    #[serde(default)]
+    pub dps_origin: Option<(f32, f32)>,
 }
 
 /// The single-character format (before multiple characters): read once
@@ -217,6 +224,7 @@ impl Default for Settings {
             minimap_center: None,
             minimap_radius: None,
             minimap_scale: None,
+            dps_meter: false,
         }
     }
 }
@@ -243,7 +251,7 @@ impl Settings {
                     floating_window: legacy.floating_window,
                     floating_origin: legacy.floating_origin,
                     floating_compact: false,
-                    prospect_origin: None,
+                    ..Default::default()
                 });
             }
         }

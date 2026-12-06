@@ -92,6 +92,11 @@ pub struct AppState {
     /// Search (trail id) whose prospecting window the user closed, by
     /// user id: not reopened until the next search.
     pub prospect_dismissed: HashMap<String, String>,
+    /// Open DPS meter windows by user id (`crate::dps_window`).
+    pub dps_windows: HashMap<String, crate::dps_window::Handle>,
+    /// Characters whose DPS meter the user closed: not reopened until they
+    /// leave the dungeon.
+    pub dps_dismissed: std::collections::HashSet<String>,
     /// The minimap overlay (`crate::minimap_window`): one, for the first
     /// character that's prospecting (user id, window).
     pub minimap_window: Option<(String, crate::minimap_window::Handle)>,
@@ -141,6 +146,8 @@ impl AppState {
             floating_size: HashMap::new(),
             prospect_windows: HashMap::new(),
             prospect_dismissed: HashMap::new(),
+            dps_windows: HashMap::new(),
+            dps_dismissed: Default::default(),
             minimap_window: None,
             minimap_unlocked: false,
             minimap_calibration: None,

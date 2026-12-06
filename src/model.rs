@@ -119,6 +119,11 @@ pub struct Model {
     overworld: Option<(f64, f64)>,
     /// Filled market orders to collect, per region (money bag icon).
     pub market: Vec<crate::core::types::MarketCollect>,
+    /// In a dungeon room (relay `combat_dimension_state`): the DPS meter
+    /// window opens.
+    pub in_dungeon: bool,
+    /// DPS meter: the fight shown and every player's damage in it.
+    pub dps: crate::core::combat::DpsMeter,
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
@@ -180,6 +185,8 @@ impl Model {
             dungeon_lead: dungeons::DEFAULT_LEAD as f64,
             overworld: None,
             market: Vec::new(),
+            dps: Default::default(),
+            in_dungeon: false,
             health: None,
             max_health: None,
             sounds: Vec::new(),
@@ -320,6 +327,7 @@ impl Model {
                     self.apply_stats(values);
                 }
                 self.health = player.as_ref().and_then(|p| p.health);
+                self.in_dungeon = player.as_ref().is_some_and(|p| p.in_dungeon && p.signed_in);
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 if let Some(p) = self.prospect.as_mut() {
@@ -353,6 +361,7 @@ impl Model {
             NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
             NetEvent::Dungeons(list) => self.handle_dungeons(list),
+            NetEvent::Fights(fights) => self.dps.update(&self.user_id, &fights, now),
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();

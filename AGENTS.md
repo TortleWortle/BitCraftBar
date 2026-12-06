@@ -209,6 +209,8 @@ for). Also while offline (orders fill without the player), not while
 loading. No notification or sound. Data: relay `closed_listing_state`
 (see Data sources).
 
+**DPS meter**: see DPS meter.
+
 **Main window** (`src/main_window.rs`, user request: replaced the
 invisible keepalive window): a normal titled window (680×760, room for two
 cards side by side; resizable, scrolls) with "Characters" + *Add
@@ -217,7 +219,7 @@ settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
 (window on/off, map turns with the character, minimap overlay, search
 timer; see
-Prospecting), the
+Prospecting), the **DPS meter** checkbox (see DPS meter), the
 **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
@@ -662,6 +664,56 @@ a while, user request, then removed: "I don't think it's needed".)
 - Not seen on screen yet (only built and unit-tested). Turns green
   once the prize is found, like the prospecting window's map.
 
+## DPS meter
+
+User request ("a dps meter window like WoW addons often have", for the
+Starseeker Armory (T3) boss, whose loot is weighted by contribution).
+`src/core/combat.rs` (tested), `src/dps_window.rs`.
+
+- **What the relay has**: `contribution_state` (public) = [entity_id,
+  player_entity_id, enemy_entity_id, contribution f32], one row per
+  player per enemy, a **running total in ‰ of the enemy's max health**
+  (checked live: every killed enemy's rows added up to exactly 1000.0;
+  e.g. 546.15 + 453.85), updated on every hit, **deleted when the enemy
+  dies**. So damage = contribution × `enemy_desc.max_health` / 1000
+  (`enemy_scaling_desc` only adds armor etc. per player count, not
+  health). No per-hit timestamps or damage per hit for other players
+  (`attack_outcome_state` = the entity's own last hit; `attack_event` /
+  `attack_impact_event` are event tables, websocket v2 only), so DPS uses
+  the time updates arrive.
+- **Other contribution data** (not used): `contribution_loot_desc` =
+  [id, enemy_type_id, item_list_id, minimum_contribution, weighted]:
+  loot thresholds in the same ‰ (Feral Sentinel: 0 / 90 / 130 / 170;
+  Araknir Nest: 0 / 20 / 30 / 40; Giant Skitch: 25 / 100 / 250 / 400;
+  distracted animals 30 / 200) or `weighted` (dungeon bosses: Starseeker
+  Captain 61, Skirmisher 60, Subterranean Jakyl / Skitch / Protector 33–35:
+  minimum 0, loot weighted by contribution). `threat_state` = [entity_id,
+  owner (enemy), target (player), threat] (aggro). `enemy_state` status
+  (idle / fighting / retreating …), `health_state` for the enemy's health.
+- **Segment** (`DpsMeter`): shows one fight. Picked by: fights the player
+  has hit over others', then the biggest max health (the boss over its
+  adds); a running fight is only replaced by a higher one. When the
+  enemy's rows go, it's "Defeated" and the timer freezes at the last hit;
+  kept until a fight of the player's starts, or 30s for others' fights
+  (`ENDED_HOLD`). First seen with ≤ 30‰ done = a fresh pull (starts one
+  hit earlier); more = **joined late**: only contribution after first
+  sight counts (shown as a note). DPS = damage counted / segment time
+  (WoW's "effective" DPS: everyone over the same time, so DPS order =
+  damage order).
+- **Window**: header (enemy name, timer, ✕), enemy health bar, one bar
+  row per player (rank, name, DPS, total contribution %; bar = DPS / top
+  DPS; own row green), **15 rows visible, the rest scrolls**, and the
+  player's row pinned below when ranked past 15 (user request). Hover:
+  damage this fight + contribution. Footer: group DPS, player count.
+  Always on top, no focus, movable, position saved per character
+  (`dps_origin`).
+- **When**: setting `dps_meter` (main window *DPS meter*, default
+  **off**, user request; the note under the checkbox is the user's own
+  wording). Opens by itself while the character is in a **dungeon room**
+  (= its dimension is in `combat_dimension_state`, ~12 per region; the
+  user's T3 rooms were) and closes when they leave (`dps_window::sync`,
+  1s tick); ✕ hides it until they leave (`AppState::dps_dismissed`).
+
 ## Status rules
 
 Colors: green = healthy, orange = warning, red = alert. Overall = worst report.
@@ -826,6 +878,7 @@ src/prospect_window.rs  Prospecting window (auto open/close, minimap,
                    arrow controls)
 src/minimap_window.rs  Search area over the game's minimap (click-through,
                    calibration)
+src/dps_window.rs  DPS meter (auto open/close in dungeons)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; notifications; label text
@@ -834,6 +887,7 @@ src/platform.rs    Native bits GPUI lacks: tray DPI scale,
                    topmost, window drag, click-through (macOS AppKit /
                    Win32)
 src/core/          No GPUI, no I/O (unit-tested):
+  combat.rs        DPS meter: fight segment, per-player damage / DPS
   placeables.rs    Section categories, placeable stage (catalog rules),
                    PlaceableTracker (ready / needs-care notifications)
   minimap.rs       Minimap overlay: scale calibration, clip to circle
@@ -983,7 +1037,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter) | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
@@ -1291,6 +1345,19 @@ game token was rejected: account risk, and the relay has the same data.
   common, uncommon, rare, epic, legendary, mythic). The hub merges all
   regions (`NetEvent::EscapedFish`). Other players' escaped fish are
   theirs (seen live: same region, other owners).
+- **Contribution / DPS meter** (`Feed::fights`, see DPS meter): fixed
+  `SELECT c2.* FROM contribution_state c2 JOIN contribution_state c ON
+  c2.enemy_entity_id = c.enemy_entity_id WHERE c.player_entity_id =
+  <player>` (self-join, accepted: every player's rows on enemies the
+  character hit) and `combat_dimension_state` (dungeon rooms). Lookup
+  while in an interior: `contribution_state JOIN mobile_entity_state ON
+  enemy_entity_id = entity_id WHERE dimension = <player's>` (every fight
+  in the room, so the boss is seen from the pull). Per enemy:
+  `enemy_state` (column 5 = enemy_type sum; tag = `enemy_desc.enemy_type`)
+  and `health_state`; per type `enemy_desc` (name 1, max_health 12); per
+  player `player_username_state`. `Feed::health` / `position` read the
+  player's row by id since these add other entities' rows. The hub
+  merges by enemy, `NetEvent::Fights` on change.
 - **Plant growth** (`Feed::plants`): `placeable_growth_timer` =
   [scheduled_id, scheduled_at (sum: 0 Interval, **1 Time** = growth end),
   entity_id (the plant), growth_recipe_id] is public and gives the
@@ -1452,8 +1519,8 @@ connection. Replaced by the relay (user request).
   `minimap_overlay`
   (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
-  per character
-  `prospect_origin` (its position). An old `prospect_starts` key is
+  `dps_meter` (DPS meter in dungeons, default off), per character
+  `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
