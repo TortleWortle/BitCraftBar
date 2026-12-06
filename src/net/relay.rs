@@ -16,14 +16,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
-use crate::core::combat::{Contribution, Fight};
+use crate::core::combat::{Contribution, Fight, Threat};
 use crate::core::placeables::{self, Category, Interaction, Placeable};
 use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
 use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
-    CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
+    CraftInfo, Dungeon, DungeonPresence, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
     OVERWORLD, RawBuff, Site, TradeOffer, now,
 };
 
@@ -271,6 +271,9 @@ impl Feed {
         // DPS meter: every player's contribution to the enemies the
         // character has hit (`contribution_state`, deleted when the enemy
         // dies).
+        // Everyone sharing a claim with the character (DPS meter filter);
+        // in the claim's region.
+        q.push(format!("SELECT m2.* FROM claim_member_state m2 JOIN claim_member_state m ON m2.claim_entity_id = m.claim_entity_id WHERE m.player_entity_id = {u}"));
         // Combat dimensions (dungeon rooms; ~12 per region): the meter
         // window opens while the player is in one.
         q.push("SELECT * FROM combat_dimension_state".to_string());
@@ -350,13 +353,48 @@ impl Feed {
         if let Some(d) = self.position().map(|p| p.dimension).filter(|d| *d != OVERWORLD) {
             q.insert(format!("SELECT contribution_state.* FROM contribution_state JOIN mobile_entity_state ON contribution_state.enemy_entity_id = mobile_entity_state.entity_id WHERE mobile_entity_state.dimension = {d}"));
         }
+        // Final room presence: the room's dungeon (network), its rooms,
+        // where its collapse triggers are (the final room), and the online
+        // players in each room.
+        if let Some(d) = self.position().map(|p| p.dimension).filter(|_| self.in_dungeon() == Some(true)) {
+            q.insert(format!("SELECT * FROM dimension_description_state WHERE dimension_id = {d}"));
+            // Mobs in the room: the enemies there now (their state, to
+            // tell them from players, and position) and the room's spawn
+            // catalog (herds) → each herd's size.
+            q.insert(format!("SELECT enemy_state.* FROM enemy_state JOIN mobile_entity_state ON enemy_state.entity_id = mobile_entity_state.entity_id WHERE mobile_entity_state.dimension = {d}"));
+            q.insert(format!("SELECT mobile_entity_state.* FROM mobile_entity_state JOIN enemy_state ON mobile_entity_state.entity_id = enemy_state.entity_id WHERE mobile_entity_state.dimension = {d}"));
+            if let Some(instance) = self.instance_of(d) {
+                q.insert(format!("SELECT * FROM interior_spawn_desc WHERE interior_instance_id = {instance}"));
+                for herd in self.enemy_spawns(instance) {
+                    q.insert(format!("SELECT * FROM enemy_ai_params_desc WHERE id = {herd}"));
+                }
+            }
+            if let Some(network) = self.network_of(d) {
+                q.insert(format!("SELECT * FROM dimension_description_state WHERE dimension_network_entity_id = {network}"));
+                let rooms = self.rooms_of(&network);
+                if rooms.len() > 1 {
+                    q.insert(format!("SELECT location_state.* FROM location_state JOIN interior_collapse_trigger_state ON location_state.entity_id = interior_collapse_trigger_state.entity_id WHERE interior_collapse_trigger_state.dimension_network_entity_id = {network}"));
+                    for room in rooms {
+                        q.insert(format!("SELECT mobile_entity_state.* FROM mobile_entity_state JOIN player_state ON mobile_entity_state.entity_id = player_state.entity_id WHERE mobile_entity_state.dimension = {room} AND player_state.signed_in = true"));
+                    }
+                }
+            }
+        }
         let user = self.user.parse::<i64>().ok();
         for row in self.store.rows("contribution_state") {
             if let Some(enemy) = row.get(2).and_then(int) {
                 q.insert(format!("SELECT * FROM enemy_state WHERE entity_id = {enemy}"));
                 q.insert(format!("SELECT * FROM health_state WHERE entity_id = {enemy}"));
+                // Its aggro list: who it aggroed on first (pulled it).
+                q.insert(format!("SELECT * FROM threat_state WHERE owner_entity_id = {enemy}"));
             }
             if let Some(player) = row.get(1).and_then(int).filter(|p| Some(*p) != user) {
+                q.insert(format!("SELECT * FROM player_username_state WHERE entity_id = {player}"));
+            }
+        }
+        // Players on those aggro lists (the puller may not have hit it).
+        for row in self.store.rows("threat_state") {
+            if let Some(player) = row.get(2).and_then(int).filter(|p| Some(*p) != user) {
                 q.insert(format!("SELECT * FROM player_username_state WHERE entity_id = {player}"));
             }
         }
@@ -649,7 +687,7 @@ impl Feed {
     /// filtered query returns at most one row). None: the player isn't in
     /// this region.
     fn signed_in(&self) -> Option<bool> {
-        self.store.rows("player_state").next()?.get(6)?.as_bool()
+        self.store.get("player_state", &self.user)?.get(6)?.as_bool()
     }
 
     /// `character_stats_state` = [entity_id, values]; same `values` as REST
@@ -682,10 +720,134 @@ impl Feed {
         Some(d != OVERWORLD && self.store.get("combat_dimension_state", &d.to_string()).is_some())
     }
 
+    /// `dimension_description_state` = [entity_id,
+    /// dimension_network_entity_id, collapse_timestamp,
+    /// interior_instance_id, ..., dimension_id (8), dimension_type (9)]: a
+    /// room's dungeon (network = `dungeon_state.entity_id`).
+    fn network_of(&self, dimension: i64) -> Option<String> {
+        self.store
+            .rows("dimension_description_state")
+            .find(|r| r.get(8).and_then(int) == Some(dimension))
+            .and_then(|r| r.get(1).map(key))
+    }
+
+    /// A room's interior type (`interior_instance_desc` id, column 3).
+    fn instance_of(&self, dimension: i64) -> Option<i64> {
+        self.store
+            .rows("dimension_description_state")
+            .find(|r| r.get(8).and_then(int) == Some(dimension))
+            .and_then(|r| r.get(3).and_then(int))
+    }
+
+    /// The room type's enemy spawns: `interior_spawn_desc` = [id, name,
+    /// interior_instance_id, x, z, direction, spawn_type (sum; 5 =
+    /// enemy), …, column 13 = the herd's `enemy_ai_params_desc` id] (by
+    /// position: the relay names that column `traveler_ruin_entity_id`,
+    /// its schema is a version off; checked live, e.g. "5Skitch…" →
+    /// params with avg_herd_size 5). One entry per herd.
+    fn enemy_spawns(&self, instance: i64) -> Vec<i64> {
+        self.store
+            .rows("interior_spawn_desc")
+            .filter(|r| r.get(2).and_then(int) == Some(instance) && r.get(6).and_then(tag) == Some(5))
+            .filter_map(|r| r.get(13).and_then(int))
+            .collect()
+    }
+
+    /// Enemies alive in the player's dungeon room, of how many it spawns
+    /// (user request: percent of mobs still alive). Alive = enemies there
+    /// now (dead ones' rows are deleted); total = the room's herds'
+    /// `enemy_ai_params_desc` = [id, enemy_type, biome, avg_herd_size (3),
+    /// var_herd_size (0 in dungeons), …] summed (checked live: room 382 of
+    /// the Armory, 2 × 5 Skitch + 3 × 3 Jakyl = 19 = the live count; the
+    /// boss room 1). Total None while the catalog isn't in.
+    fn room_mobs(&self) -> Option<RoomMobs> {
+        if self.in_dungeon() != Some(true) {
+            return None;
+        }
+        let d = self.position()?.dimension;
+        let enemies = self.enemy_ids();
+        let alive = self
+            .store
+            .rows("mobile_entity_state")
+            .filter(|r| r.get(7).and_then(int) == Some(d) && enemies.contains(&key(&r[0])))
+            .count();
+        let total = self.instance_of(d).and_then(|instance| {
+            let herds = self.enemy_spawns(instance);
+            let sizes: Option<Vec<i64>> = herds
+                .iter()
+                .map(|h| self.store.get("enemy_ai_params_desc", &h.to_string()).and_then(|p| p.get(3).and_then(int)))
+                .collect();
+            sizes.filter(|s| !s.is_empty()).map(|s| s.iter().sum::<i64>().max(0) as usize)
+        });
+        Some(RoomMobs { alive, total: total.map(|t| t.max(alive)) })
+    }
+
+    /// Players sharing a claim with the character, the character included:
+    /// `claim_member_state` = [entity_id, claim_entity_id,
+    /// player_entity_id, user_name, permissions…].
+    fn claim_mates(&self) -> Vec<String> {
+        self.store.rows("claim_member_state").filter_map(|r| r.get(2).map(key)).collect()
+    }
+
+    /// Entities with an `enemy_state` row (to tell mobs' positions from
+    /// players').
+    fn enemy_ids(&self) -> HashSet<String> {
+        self.store.rows("enemy_state").map(|r| key(&r[0])).collect()
+    }
+
+    /// The dungeon's rooms (dimension ids), ascending.
+    fn rooms_of(&self, network: &str) -> Vec<i64> {
+        let mut rooms: Vec<i64> = self
+            .store
+            .rows("dimension_description_state")
+            .filter(|r| r.get(1).map(key).as_deref() == Some(network))
+            .filter_map(|r| r.get(8).and_then(int))
+            .collect();
+        rooms.sort_unstable();
+        rooms.dedup();
+        rooms
+    }
+
+    /// Who's in the dungeon's final room (user request: is everyone at the
+    /// boss). Final room = the room holding the dungeon's
+    /// `interior_collapse_trigger_state` entities (their `location_state`,
+    /// dimension column 4; all in one room, checked live: the Starseeker
+    /// Armory's 174 in its boss room). Players = online players'
+    /// `mobile_entity_state` rows in each room. Multi-room dungeons only.
+    fn presence(&self) -> Option<DungeonPresence> {
+        if self.in_dungeon() != Some(true) {
+            return None;
+        }
+        let here = self.position()?.dimension;
+        let rooms = self.rooms_of(&self.network_of(here)?);
+        if rooms.len() < 2 {
+            return None;
+        }
+        let mut triggers: HashMap<i64, usize> = HashMap::new();
+        for d in self.store.rows("location_state").filter_map(|r| r.get(4).and_then(int)).filter(|d| rooms.contains(d)) {
+            *triggers.entry(d).or_default() += 1;
+        }
+        let final_room = triggers.into_iter().max_by_key(|(d, n)| (*n, *d))?.0;
+        let enemies = self.enemy_ids();
+        let players: Vec<i64> = self
+            .store
+            .rows("mobile_entity_state")
+            .filter(|r| !enemies.contains(&key(&r[0])))
+            .filter_map(|r| r.get(7).and_then(int))
+            .filter(|d| rooms.contains(d))
+            .collect();
+        Some(DungeonPresence {
+            final_room,
+            in_final: players.iter().filter(|d| **d == final_room).count(),
+            total: players.len(),
+            here: here == final_room,
+        })
+    }
+
     /// Remembers the current position with the time the player last moved
     /// (`mobile_entity_state.timestamp`, column 2, ms), overworld only.
     fn record_position(&mut self) {
-        let Some(row) = self.store.rows("mobile_entity_state").next() else { return };
+        let Some(row) = self.store.get("mobile_entity_state", &self.user) else { return };
         let (Some(at), Some(x), Some(z)) = (row.get(2).and_then(int), row.get(3).and_then(int), row.get(4).and_then(int)) else {
             return;
         };
@@ -906,12 +1068,29 @@ impl Feed {
                     health: self.store.get("health_state", &enemy).and_then(|h| h.get(2)?.as_f64()),
                     enemy,
                     contributions: Vec::new(),
+                    threat: Vec::new(),
                 }
             });
-            let name = self.store.get("player_username_state", &player).and_then(|u| u.get(1)?.as_str().map(str::to_string));
-            fight.contributions.push(Contribution { player, name, value });
+            let name = self.player_name(&player);
+            let row = row.first().and_then(int).unwrap_or(i64::MAX);
+            fight.contributions.push(Contribution { row, player, name, value });
+        }
+        // `threat_state` = [entity_id, owner_entity_id (the enemy),
+        // target_entity_id (the player), threat]; ids only go up.
+        for row in self.store.rows("threat_state") {
+            let (Some(id), Some(owner), Some(target)) = (row.first().and_then(int), row.get(1), row.get(2)) else { continue };
+            if let Some(fight) = fights.get_mut(&key(owner)) {
+                let player = key(target);
+                let name = self.player_name(&player);
+                let threat = row.get(3).and_then(Value::as_f64).unwrap_or(0.0);
+                fight.threat.push(Threat { row: id, player, name, threat });
+            }
         }
         fights.into_values().collect()
+    }
+
+    fn player_name(&self, player: &str) -> Option<String> {
+        self.store.get("player_username_state", player).and_then(|u| u.get(1)?.as_str().map(str::to_string))
     }
 
     /// Building name via `building_state` → `building_desc`.
@@ -1195,6 +1374,10 @@ pub struct RegionData {
     pub health: Option<f64>,
     pub position: Option<Position>,
     pub in_dungeon: Option<bool>,
+    pub presence: Option<DungeonPresence>,
+    pub room_mobs: Option<RoomMobs>,
+    /// Players sharing a claim with the character (claims in this region).
+    pub claim_mates: Vec<String>,
     pub experience: Option<Vec<(i64, i64)>>,
     pub stamina: Option<f64>,
     pub satiation: Option<f64>,
@@ -1353,6 +1536,9 @@ async fn session(
                     health: feed.health(),
                     position: feed.position(),
                     in_dungeon: feed.in_dungeon(),
+                    presence: feed.presence(),
+                    room_mobs: feed.room_mobs(),
+                    claim_mates: feed.claim_mates(),
                     experience: feed.experience(),
                     stamina: feed.stamina(),
                     satiation: feed.satiation(),
@@ -1735,7 +1921,9 @@ mod tests {
             update("contribution_state", &[], &["[1, 7, 50, 120.5]", "[2, 9, 50, 80.0]"]),
             update("enemy_state", &[], &["[50, 0, 0, [5, {}], [0], [61, {}]]"]),
             update("enemy_desc", &[], &["[61, \"Starseeker Captain\", 0, 0, [], \"\", 0, 0, 1.0, 0, 0, 0, 2500]"]),
-            update("player_username_state", &[], &["[9, \"Other\"]"]),
+            update("player_username_state", &[], &["[9, \"Other\"]", "[8, \"Puller\"]"]),
+            // Aggro list: 8 walked into range first (threat 0), never hit it.
+            update("threat_state", &[], &["[100, 50, 8, 0.0]", "[101, 50, 9, 60.0]"]),
         ]);
         let wanted = feed.wanted_lookups();
         for q in [
@@ -1744,6 +1932,8 @@ mod tests {
             "SELECT * FROM health_state WHERE entity_id = 50",
             "SELECT * FROM enemy_desc WHERE enemy_type = 61",
             "SELECT * FROM player_username_state WHERE entity_id = 9",
+            "SELECT * FROM threat_state WHERE owner_entity_id = 50",
+            "SELECT * FROM player_username_state WHERE entity_id = 8",
         ] {
             assert!(wanted.contains(q), "{q}");
         }
@@ -1753,6 +1943,9 @@ mod tests {
         let f = &fights[0];
         assert_eq!((f.name.as_deref(), f.max_health, f.health), (Some("Starseeker Captain"), Some(2500.0), Some(2000.0)));
         assert_eq!(f.kind, Some(61));
+        let t: Vec<_> = f.threat.iter().map(|t| (t.row, t.player.as_str(), t.name.as_deref())).collect();
+        assert!(t.contains(&(100, "8", Some("Puller"))) && t.len() == 2, "{t:?}");
+        assert_eq!(f.contributions.iter().map(|c| c.row).min(), Some(1));
         let mut c: Vec<_> = f.contributions.iter().map(|c| (c.player.as_str(), c.name.as_deref(), c.value)).collect();
         c.sort_by(|a, b| a.0.cmp(b.0));
         assert_eq!(c, [("7", None, 120.5), ("9", Some("Other"), 80.0)]);
@@ -1761,6 +1954,78 @@ mod tests {
         assert_eq!(feed.in_dungeon(), Some(true));
         // The player's own health isn't the enemy's.
         assert_eq!(feed.health(), Some(300.0));
+    }
+
+    #[test]
+    fn final_room_presence() {
+        let mut feed = Feed::new("7".into());
+        // In room 382 of a 3-room dungeon (network 900); seen live: the
+        // collapse triggers are all in the boss room (385).
+        feed.store.apply(&[
+            update("mobile_entity_state", &[], &[
+                "[7, 1, 0, 1, 1, 1, 1, 382, false, 0, 0, 0]",
+                "[8, 1, 0, 1, 1, 1, 1, 385, false, 0, 0, 0]",
+                "[9, 1, 0, 1, 1, 1, 1, 385, false, 0, 0, 0]",
+                "[10, 1, 0, 1, 1, 1, 1, 379, false, 0, 0, 0]",
+            ]),
+            update("combat_dimension_state", &[], &["[382]", "[385]"]),
+            update("dimension_description_state", &[], &[
+                "[1, 900, 0, 69, 0, 0, 0, 0, 379, [4, {}]]",
+                "[2, 900, 0, 72, 0, 0, 0, 0, 382, [4, {}]]",
+                "[3, 900, 0, 68, 0, 0, 0, 0, 385, [4, {}]]",
+            ]),
+            update("location_state", &[], &["[50, 1, 41, 31, 385]", "[51, 1, 40, 30, 385]", "[60, 1, 5, 5, 1]"]),
+        ]);
+        let wanted = feed.wanted_lookups();
+        for q in [
+            "SELECT * FROM dimension_description_state WHERE dimension_id = 382",
+            "SELECT * FROM dimension_description_state WHERE dimension_network_entity_id = 900",
+            "SELECT location_state.* FROM location_state JOIN interior_collapse_trigger_state ON location_state.entity_id = interior_collapse_trigger_state.entity_id WHERE interior_collapse_trigger_state.dimension_network_entity_id = 900",
+            "SELECT mobile_entity_state.* FROM mobile_entity_state JOIN player_state ON mobile_entity_state.entity_id = player_state.entity_id WHERE mobile_entity_state.dimension = 385 AND player_state.signed_in = true",
+        ] {
+            assert!(wanted.contains(q), "{q}");
+        }
+        assert_eq!(feed.presence(), Some(DungeonPresence { final_room: 385, in_final: 2, total: 4, here: false }));
+        // Mobs in room 382: two herds in the catalog (5 + 3), 6 alive; their
+        // positions don't count as players.
+        let mut moves = Vec::new();
+        let mut states = Vec::new();
+        for id in 100..106 {
+            moves.push(format!("[{id}, 1, 0, 1, 1, 1, 1, 382, false, 0, 0, 0]"));
+            states.push(format!("[{id}, 99, 0, [0, {{}}], [0], [34, {{}}]]"));
+        }
+        let moves: Vec<&str> = moves.iter().map(String::as_str).collect();
+        let states: Vec<&str> = states.iter().map(String::as_str).collect();
+        feed.store.apply(&[
+            update("mobile_entity_state", &[], &moves),
+            update("enemy_state", &[], &states),
+            update("interior_spawn_desc", &[], &[
+                "[1, \"5Skitch\", 72, 0, 0, 0, [5, {}], 0, 0, [], 0, [0, {}], [0, {}], 823717894, true, false, 0]",
+                "[2, \"3Jakyl\", 72, 0, 0, 0, [5, {}], 0, 0, [], 0, [0, {}], [0, {}], 417676810, true, false, 0]",
+                "[3, \"Dungeon Brazier\", 72, 0, 0, 0, [3, {}], 0, 0, [], 0, [0, {}], [0, {}], 0, true, false, 0]",
+            ]),
+        ]);
+        let wanted = feed.wanted_lookups();
+        assert!(wanted.contains("SELECT * FROM interior_spawn_desc WHERE interior_instance_id = 72"));
+        assert!(wanted.contains("SELECT * FROM enemy_ai_params_desc WHERE id = 823717894"));
+        assert!(!wanted.contains("SELECT * FROM enemy_ai_params_desc WHERE id = 0"));
+        assert_eq!(feed.room_mobs(), Some(RoomMobs { alive: 6, total: None }));
+        feed.store.apply(&[update("enemy_ai_params_desc", &[], &[
+            "[823717894, [34, {}], [0, {}], 5, 0.0, 0.0, 5, 0.5, 0.0, 0.0, 0.0]",
+            "[417676810, [33, {}], [0, {}], 3, 0.0, 0.0, 5, 0.5, 0.0, 0.0, 0.0]",
+        ])]);
+        assert_eq!(feed.room_mobs(), Some(RoomMobs { alive: 6, total: Some(8) }));
+        assert_eq!(feed.presence().map(|p| p.total), Some(4));
+        // Claim mates: everyone in the character's claims.
+        feed.store.apply(&[update("claim_member_state", &[], &[
+            "[1, 500, 7, \"Me\", true, true, false, false]",
+            "[2, 500, 9, \"Mate\", true, false, false, false]",
+        ])]);
+        let mut mates = feed.claim_mates();
+        mates.sort();
+        assert_eq!(mates, ["7", "9"]);
+        // Other players' rows don't move the player.
+        assert_eq!(feed.position().map(|p| p.dimension), Some(382));
     }
 
     #[test]

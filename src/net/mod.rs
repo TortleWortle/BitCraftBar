@@ -66,6 +66,9 @@ pub enum NetEvent {
     EscapedFish(Vec<EscapedFish>),
     /// Dungeon entrances (all regions, by id), on change.
     Dungeons(Vec<Dungeon>),
+    /// Players sharing a claim with the character (all regions), on
+    /// change (DPS meter filter).
+    ClaimMates(Vec<String>),
     /// Enemies being fought with every player's contribution (all
     /// regions, by enemy), on change (DPS meter).
     Fights(Vec<Fight>),
@@ -109,6 +112,10 @@ pub struct RelayPlayer {
     pub position: Option<Position>,
     /// In a dungeon room (`combat_dimension_state`): the DPS meter opens.
     pub in_dungeon: bool,
+    /// Who's in the dungeon's final room (multi-room dungeons).
+    pub presence: Option<crate::core::types::DungeonPresence>,
+    /// Mobs alive in the player's dungeon room.
+    pub room_mobs: Option<crate::core::types::RoomMobs>,
     /// The resource last hit (`extract_outcome_state` target).
     pub gather: Option<Gather>,
     /// The current prospecting search, with the next step's estimate.
@@ -259,6 +266,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_fish: Option<Vec<EscapedFish>> = None;
     let mut last_dungeons: Option<Vec<Dungeon>> = None;
     let mut last_fights: Option<Vec<Fight>> = None;
+    let mut last_mates: Option<Vec<String>> = None;
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -329,6 +337,8 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 health: d.health,
                 position: d.position,
                 in_dungeon: d.in_dungeon.unwrap_or(false),
+                presence: d.presence,
+                room_mobs: d.room_mobs,
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
             })
@@ -386,6 +396,14 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_dungeons.as_ref() != Some(&dungeons) {
             emit(NetEvent::Dungeons(dungeons.clone()));
             last_dungeons = Some(dungeons);
+        }
+        // Claim members live in the claim's region.
+        let mut mates: Vec<String> = data.values().flat_map(|d| d.claim_mates.clone()).collect();
+        mates.sort();
+        mates.dedup();
+        if last_mates.as_ref() != Some(&mates) {
+            emit(NetEvent::ClaimMates(mates.clone()));
+            last_mates = Some(mates);
         }
         // Enemies stay in their region (the dungeon's).
         let mut fights: Vec<Fight> = data.values().flat_map(|d| d.fights.clone()).collect();

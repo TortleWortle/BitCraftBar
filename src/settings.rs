@@ -73,6 +73,10 @@ pub struct Settings {
     /// DPS meter window while in a dungeon (user request; default off).
     #[serde(default)]
     pub dps_meter: bool,
+    /// The DPS meter lists only players sharing a claim with the
+    /// character (user request; toggled on the meter).
+    #[serde(default)]
+    pub dps_claim_only: bool,
 }
 
 fn default_dungeon_range() -> u32 {
@@ -225,6 +229,7 @@ impl Default for Settings {
             minimap_radius: None,
             minimap_scale: None,
             dps_meter: false,
+            dps_claim_only: false,
         }
     }
 }

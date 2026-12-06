@@ -27,6 +27,9 @@ const ENDED_HOLD: f64 = 30.0;
 /// One player's contribution to one enemy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contribution {
+    /// `contribution_state.entity_id`: ids only go up (checked live), so
+    /// the lowest of an enemy is the first player who damaged it.
+    pub row: i64,
     pub player: String,
     pub name: Option<String>,
     /// ‰ of the enemy's max health.
@@ -43,6 +46,19 @@ pub struct Fight {
     pub max_health: Option<f64>,
     pub health: Option<f64>,
     pub contributions: Vec<Contribution>,
+    /// The enemy's aggro list (`threat_state` owned by it).
+    pub threat: Vec<Threat>,
+}
+
+/// One player on an enemy's aggro list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Threat {
+    /// `threat_state.entity_id`: the lowest is who the enemy aggroed on
+    /// first (threat 0 then: walked into its range).
+    pub row: i64,
+    pub player: String,
+    pub name: Option<String>,
+    pub threat: f64,
 }
 
 impl Fight {
@@ -78,6 +94,10 @@ impl Sample {
 /// One enemy of a group; kept after it dies (its damage still counts).
 #[derive(Clone, Debug)]
 struct Enemy {
+    /// Lowest threat row and contribution row seen (row id, player):
+    /// pulled by / first hit. Kept if the rows go later.
+    puller: Option<(i64, String)>,
+    first_hit: Option<(i64, String)>,
     max_health: Option<f64>,
     health: Option<f64>,
     alive: bool,
@@ -169,12 +189,24 @@ impl Segment {
                     .map(|c| (c.player.clone(), Sample { baseline: if late { c.value } else { 0.0 }, value: c.value }))
                     .collect();
                 self.last_hit_at = now;
-                Enemy { max_health: None, health: None, alive: true, players }
+                Enemy { puller: None, first_hit: None, max_health: None, health: None, alive: true, players }
             });
             enemy.alive = true;
             enemy.max_health = f.max_health.or(enemy.max_health);
             enemy.health = f.health.or(enemy.health);
+            let lowest = |current: &mut Option<(i64, String)>, row: i64, player: &str| {
+                if current.as_ref().is_none_or(|(r, _)| row < *r) {
+                    *current = Some((row, player.to_string()));
+                }
+            };
+            for t in &f.threat {
+                lowest(&mut enemy.puller, t.row, &t.player);
+                if let Some(name) = &t.name {
+                    self.names.insert(t.player.clone(), name.clone());
+                }
+            }
             for c in &f.contributions {
+                lowest(&mut enemy.first_hit, c.row, &c.player);
                 let sample = enemy.players.entry(c.player.clone()).or_insert(Sample { baseline: 0.0, value: 0.0 });
                 if c.value > sample.value {
                     self.last_hit_at = now;
@@ -198,6 +230,19 @@ impl Segment {
             }
             _ => {}
         }
+    }
+
+    /// Who the group's first enemy (lowest id: spawned first) aggroed on
+    /// first, and who damaged it first (player ids; names via
+    /// [`Self::name_of`]). For a boss, its own.
+    pub fn pull(&self) -> (Option<String>, Option<String>) {
+        let first = self.enemies.iter().min_by_key(|(id, _)| id.parse::<i64>().unwrap_or(i64::MAX)).map(|(_, e)| e);
+        let Some(e) = first else { return (None, None) };
+        (e.puller.as_ref().map(|p| p.1.clone()), e.first_hit.as_ref().map(|p| p.1.clone()))
+    }
+
+    pub fn name_of(&self, player: &str) -> Option<&str> {
+        self.names.get(player).map(String::as_str)
     }
 
     /// Enemies of the group alive right now.
@@ -354,7 +399,12 @@ mod tests {
             name: Some(format!("Kind {kind}")),
             max_health: Some(max_health),
             health: Some(max_health),
-            contributions: contributions.iter().map(|(p, v)| Contribution { player: p.to_string(), name: None, value: *v }).collect(),
+            contributions: contributions
+                .iter()
+                .enumerate()
+                .map(|(i, (p, v))| Contribution { row: i as i64, player: p.to_string(), name: None, value: *v })
+                .collect(),
+            threat: Vec::new(),
         }
     }
 
@@ -418,6 +468,28 @@ mod tests {
         meter.update("me", &[fight("d1", 9, 100.0, &[("me", 5.0)]), fight("d2", 9, 200.0, &[("me", 5.0)])], None, 0.0);
         assert_eq!(meter.segment().unwrap().seen(), 1);
         assert_eq!(meter.segment().unwrap().key, "enemy:d2");
+    }
+
+    #[test]
+    fn pulled_by_and_first_hit() {
+        let mut meter = DpsMeter::default();
+        let threat = |row: i64, player: &str| Threat { row, player: player.into(), name: Some(format!("N{player}")), threat: 0.0 };
+        // Seen live: the boss aggroes "a" (walked into range), "b" hits
+        // first; rows arrive in any order, the lowest id wins.
+        let mut boss = fight("boss", 61, 2500.0, &[]);
+        boss.contributions = vec![
+            Contribution { row: 30, player: "me".into(), name: None, value: 2.0 },
+            Contribution { row: 20, player: "b".into(), name: None, value: 5.0 },
+        ];
+        boss.threat = vec![threat(25, "b"), threat(10, "a")];
+        meter.update("me", &[boss.clone()], Some(380), 0.0);
+        let s = meter.segment().unwrap();
+        assert_eq!(s.pull(), (Some("a".into()), Some("b".into())));
+        assert_eq!(s.name_of("a"), Some("Na"));
+        // "a"'s threat row going (died) doesn't change who pulled it.
+        boss.threat.retain(|t| t.player != "a");
+        meter.update("me", &[boss], Some(380), 1.0);
+        assert_eq!(meter.segment().unwrap().pull().0.as_deref(), Some("a"));
     }
 
     #[test]

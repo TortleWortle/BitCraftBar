@@ -2,10 +2,11 @@
 //! Starseeker Armory boss whose loot follows contribution): the fight's
 //! players by damage, top 15 visible and the rest scrollable, the
 //! character's own row pinned at the bottom when it's further down.
-//! Setting `dps_meter` (main window, default off); opens by itself while
-//! the character is in a dungeon room (`sync`, every second) and closes
-//! when they leave; ✕ hides it until then. Movable; position saved per
-//! character. Data: `core::combat`.
+//! Setting `dps_meter` (main window, default off); opens by itself when
+//! the character enters a dungeon room (`sync`, every second) and stays
+//! open until closed with ✕ (user request: also after the boss dies and
+//! the dungeon collapses / they leave, to read the result). Movable;
+//! position saved per character. Data: `core::combat`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -18,7 +19,7 @@ use gpui::{
 };
 
 use crate::core::combat::{MeterRow, Segment};
-use crate::core::types::{group_thousands, now};
+use crate::core::types::{DungeonPresence, RoomMobs, group_thousands, now};
 use crate::ui::{AppState, Theme};
 
 const WIDTH: f32 = 260.0;
@@ -30,20 +31,21 @@ const ROWS_SHOWN: usize = 15;
 const OTHERS_RGB: u32 = 0x0a84ff;
 const SELF_RGB: u32 = 0x30d158;
 const HEALTH_RGB: u32 = 0xff375f;
+const WAITING_RGB: u32 = 0xff9f0a;
 
 pub type Handle = WindowHandle<DpsWindow>;
 
-/// Open / close each character's meter to match: open while the setting is
-/// on and the character is in a dungeon room (not closed by the user since
-/// entering), closed otherwise or once the character is gone.
+/// Open each character's meter when they're in a dungeon room (setting on,
+/// not closed with ✕ in this dungeon); once open it stays after they
+/// leave, until ✕, the setting going off or the character being removed.
 pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     let (to_open, to_close) = {
         let s = state.read(cx);
         let mut to_open = Vec::new();
         let mut to_close = Vec::new();
         for m in &s.characters {
-            let wanted = s.settings.dps_meter && m.in_dungeon && !s.dps_dismissed.contains(&m.user_id);
             let open = s.dps_windows.contains_key(&m.user_id);
+            let wanted = s.settings.dps_meter && (open || m.in_dungeon && !s.dps_dismissed.contains(&m.user_id));
             if wanted && !open {
                 to_open.push(m.user_id.clone());
             } else if !wanted && open {
@@ -163,7 +165,70 @@ fn clock(seconds: f64) -> String {
 }
 
 fn player_name(row: &MeterRow) -> String {
-    row.name.clone().unwrap_or_else(|| format!("Player …{}", &row.player[row.player.len().saturating_sub(4)..]))
+    row.name.clone().unwrap_or_else(|| unnamed(&row.player))
+}
+
+fn unnamed(player: &str) -> String {
+    format!("Player …{}", &player[player.len().saturating_sub(4)..])
+}
+
+/// Final room signal (user request: whether everyone in the dungeon is
+/// in the last room, and the percent): "Boss room 12 / 15 · 80%", green
+/// when everyone's there, orange otherwise; "(not you)" when the player
+/// isn't.
+fn presence_line(p: &DungeonPresence, theme: Theme) -> impl IntoElement {
+    let color = rgb(if p.everyone() { SELF_RGB } else { WAITING_RGB });
+    let text = if p.everyone() {
+        format!("Everyone's in the boss room ({})", p.total)
+    } else {
+        format!("Boss room {} / {} · {:.0}%", p.in_final, p.total, p.percent())
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(div().size(px(8.0)).rounded_full().bg(color))
+        .child(div().font_weight(FontWeight::MEDIUM).text_color(color).child(text))
+        .when(!p.here, |d| d.child(div().text_color(theme.secondary).child("(not you)")))
+}
+
+/// Mobs alive in this room (user request): "Mobs 7 / 19 alive · 37%"
+/// with a bar of what's left, green "Room cleared" at 0.
+fn mobs_line(mobs: &RoomMobs, theme: Theme) -> impl IntoElement {
+    let (text, fraction, color) = match (mobs.alive, mobs.total, mobs.percent_alive()) {
+        (0, Some(_), _) => ("Room cleared".to_string(), 0.0, rgb(SELF_RGB)),
+        (alive, Some(total), Some(pct)) => (format!("Mobs {alive} / {total} alive · {pct:.0}%"), pct / 100.0, rgb(WAITING_RGB)),
+        (alive, _, _) => (format!("Mobs {alive} alive"), 0.0, rgb(WAITING_RGB)),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_none().text_color(if mobs.alive == 0 { color } else { theme.text }).child(text))
+        .child(
+            div()
+                .flex_1()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(theme.track)
+                .child(div().h_full().rounded_full().bg(color).w(gpui::relative(fraction.clamp(0.0, 1.0) as f32))),
+        )
+}
+
+/// Who aggroed it and who hit it first (user request: "I want to know who
+/// aggroed it"): "Pulled by A · first hit B", "Pulled and first hit by A".
+/// Several of a type in the room: the first one's ("First pull by …").
+fn pull_line(s: &Segment) -> Option<String> {
+    let name = |p: &str| s.name_of(p).map_or_else(|| unnamed(p), str::to_string);
+    let several = s.seen() > 1;
+    let pulled = if several { "First pull by" } else { "Pulled by" };
+    match s.pull() {
+        (Some(a), Some(b)) if a == b => Some(format!("{} and first hit by {}", pulled.trim_end_matches(" by"), name(&a))),
+        (Some(a), Some(b)) => Some(format!("{pulled} {} · first hit {}", name(&a), name(&b))),
+        (Some(a), None) => Some(format!("{pulled} {}", name(&a))),
+        (None, Some(b)) => Some(format!("First hit {}", name(&b))),
+        (None, None) => None,
+    }
 }
 
 impl Render for DpsWindow {
@@ -211,14 +276,24 @@ impl Render for DpsWindow {
             .window_control_area(WindowControlArea::Drag)
             .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(segment.map(|s| div().flex_none().text_color(theme.secondary).child(clock(s.duration(now)))))
+            .child(claim_toggle(&self.state, state.settings.dps_claim_only, theme))
             .child(close);
 
         let mut body = vec![header.into_any_element()];
+        if let Some(p) = m.presence {
+            body.push(presence_line(&p, theme).into_any_element());
+        }
+        if let Some(mobs) = m.room_mobs {
+            body.push(mobs_line(&mobs, theme).into_any_element());
+        }
         match segment {
             None => body.push(
                 div().text_color(theme.secondary).child("No fight yet: damage shows once someone hits an enemy").into_any_element(),
             ),
-            Some(s) => body.extend(fight(s, &self.user_id, now, theme)),
+            Some(s) => {
+                let claim = state.settings.dps_claim_only.then_some(&m.claim_mates);
+                body.extend(fight(s, &self.user_id, claim, now, theme))
+            }
         }
 
         let fitted = self.fitted.clone();
@@ -260,7 +335,45 @@ impl Render for DpsWindow {
 
 /// Health bar, the players (top 15 visible, scrolls; own row pinned when
 /// further down) and the group's DPS.
-fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElement> {
+/// "All" / "Claim" in the header (user request: show only people in the
+/// character's claims). Saved.
+fn claim_toggle(state: &Entity<AppState>, on: bool, theme: Theme) -> impl IntoElement {
+    let st = state.clone();
+    div()
+        .id("claim-only")
+        .flex_none()
+        .px_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(if on { theme.text } else { theme.border })
+        .text_size(px(10.0))
+        .text_color(if on { theme.text } else { theme.secondary })
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .child(if on { "Claim" } else { "All" })
+        .tooltip(crate::floating::tooltip(
+            if on { "Showing players in your claims; click for everyone" } else { "Showing everyone; click for players in your claims only" },
+            theme,
+        ))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                s.settings.dps_claim_only = !on;
+                s.settings.save();
+                cx.notify();
+            })
+        })
+}
+
+/// `claim`: only these players (and the character), ranked among
+/// themselves; DPS and share stay of the whole fight.
+fn fight(
+    s: &Segment,
+    user: &str,
+    claim: Option<&std::collections::HashSet<String>>,
+    now: f64,
+    theme: Theme,
+) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
     // Health of the live ones together; how many are alive when several.
     let alive = s.alive();
@@ -272,6 +385,9 @@ fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElemen
     };
     let count = if s.seen() > 1 && alive > 0 { format!("{alive} alive") } else { String::new() };
     out.push(bar_row(fraction, rgb(HEALTH_RGB), text, count, theme).into_any_element());
+    if let Some(line) = pull_line(s) {
+        out.push(div().text_size(px(11.0)).text_color(theme.secondary).child(line).into_any_element());
+    }
     if s.joined_late {
         out.push(
             div()
@@ -281,9 +397,15 @@ fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElemen
                 .into_any_element(),
         );
     }
-    let rows = s.rows(user, now);
+    let all = s.rows(user, now);
+    let everyone = all.len();
+    let mut rows: Vec<MeterRow> = all.into_iter().filter(|r| claim.is_none_or(|c| r.is_self || c.contains(&r.player))).collect();
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.rank = i + 1;
+    }
     if rows.is_empty() {
-        out.push(div().text_color(theme.secondary).child("No damage yet").into_any_element());
+        let text = if claim.is_some() && everyone > 0 { "No one from your claims has hit it" } else { "No damage yet" };
+        out.push(div().text_color(theme.secondary).child(text).into_any_element());
         return out;
     }
     let top = rows.iter().filter_map(|r| r.dps).fold(0.0, f64::max);
@@ -320,14 +442,24 @@ fn fight(s: &Segment, user: &str, now: f64, theme: Theme) -> Vec<gpui::AnyElemen
         out.push(row(own).into_any_element());
     }
     let group = s.group_dps(now).map_or("–".into(), dps_string);
+    let (left, right) = if claim.is_some() {
+        let dps: Option<f64> = rows.iter().map(|r| r.dps).sum();
+        let share: f64 = rows.iter().map(|r| r.share).sum();
+        (
+            format!("Claim {} DPS ({:.0}%) · group {group}", dps.map_or("–".into(), dps_string), share * 100.0),
+            format!("{} of {everyone}", rows.len()),
+        )
+    } else {
+        (format!("Group {group} DPS"), format!("{} players", rows.len()))
+    };
     out.push(
         div()
             .flex()
+            .gap_2()
             .text_size(px(11.0))
             .text_color(theme.secondary)
-            .child(format!("Group {group} DPS"))
-            .child(div().flex_1())
-            .child(format!("{} players", rows.len()))
+            .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(left))
+            .child(div().flex_none().child(right))
             .into_any_element(),
     );
     out

@@ -712,8 +712,75 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   (WoW's "effective" DPS: everyone over the same time, so DPS order =
   damage order). An enemy first seen with > 30‰ done = **joined late**:
   only its contribution after first sight counts (shown as a note).
+- **Pulled by / first hit** (user request: "I want to know who aggroed
+  it"): `threat_state` = [entity_id, owner_entity_id (the enemy),
+  target_entity_id (the player), threat] is the enemy's aggro list (rows
+  owned by players, target = enemy, threat 0, also exist; not used). Row
+  ids of `threat_state` and `contribution_state` **only go up** (checked
+  live: 245 and 88 new rows, none out of order), so the enemy's lowest
+  threat row = who it aggroed on first, its lowest contribution row = who
+  damaged it first, also when the meter joins mid-fight. Seen live: an
+  enemy aggroed a player with threat 0 (walked into range), attacked them
+  twice (`attack_timer` = queued attacks, attacker → defender; gone once
+  fired, not used), and another player hit it first 5.7s later.
+  Lookup per enemy `threat_state WHERE owner_entity_id = …` (+ names of
+  those players). Kept per enemy as the lowest ids seen
+  (`Segment::pull`), so a puller who dies and leaves the list stays;
+  the oldest row still there may be wrong if the meter only saw it after
+  the puller's row was gone (unverified whether death removes it). A
+  group shows its first enemy's (lowest enemy id). Window line: "Pulled
+  by A · first hit B" / "Pulled and first hit by A" / "First pull by …".
+- **Final room signal** (user request: "whether everyone in the dungeon
+  is present in the last room (and percent of people there)"): a line
+  under the header, "Boss room 12 / 15 · 80%" (orange) or "Everyone's in
+  the boss room (15)" (green), "(not you)" when the player isn't; shown
+  in multi-room dungeons, also before a fight. `Feed::presence`, lookups
+  while in a combat dimension: `dimension_description_state` = [entity_id,
+  dimension_network_entity_id, collapse_timestamp, interior_instance_id,
+  4 size / position columns, dimension_id (8), dimension_type (9;
+  4 = dungeon)] by the room's dimension id → its dungeon (network id =
+  `dungeon_state.entity_id`), then by network → its rooms (the Armory in
+  region 9: 7 rooms, 379 = entrance, 385 = boss). **Final room** = where
+  the dungeon's `interior_collapse_trigger_state` = [entity_id,
+  dimension_network_entity_id] entities are (`location_state` join;
+  checked live: the Armory's 174 all in 385, the Feral Sentinel's room;
+  a 2-room dungeon's 118 all in its second room). **Players** per room:
+  `mobile_entity_state JOIN player_state … WHERE dimension = <room> AND
+  player_state.signed_in = true` (online only; offline players' rows stay
+  where they logged out). Total = online players in all the dungeon's
+  rooms, entrance included. `interior_player_count_state` (per dungeon)
+  isn't used: unclear whether it counts offline players. `Feed::position`
+  / `record_position` / `signed_in` read the player's own row by id
+  since these lookups add other players' rows.
+- **Mobs alive in the room** (user request: "percent of mobs still alive
+  in current room"): "Mobs 7 / 19 alive · 37%" with a bar of what's
+  left, green "Room cleared" at 0 (`Feed::room_mobs`, any dungeon room).
+  Alive = enemies in the player's room now (`enemy_state` and
+  `mobile_entity_state` joined on each other, WHERE dimension = room; dead
+  enemies' rows are deleted). Total = the room type's spawn catalog:
+  `dimension_description_state.interior_instance_id` (column 3) →
+  `interior_spawn_desc WHERE interior_instance_id = …` (enemy spawns =
+  spawn_type 5, one per herd; column 13 = the herd's
+  `enemy_ai_params_desc` id: the relay labels that column
+  `traveler_ruin_entity_id`, its schema is a version off) →
+  `enemy_ai_params_desc.avg_herd_size` (column 3; var_herd_size is 0 in
+  dungeons), summed. Checked live: Armory room 382 = 2 × 5 Skitch + 3 × 3
+  Jakyl = 19 = the live count; the boss room = 1 Feral Sentinel; room 380
+  = 5 + 4 × 3 + 1 mini boss. Enemy positions are told apart from
+  players' by their `enemy_state` row (the final room count skips them).
+- **Claim filter** (user request: "a toggle on the dps window itself to
+  filter showing only people that are part of your own claim"): "All" /
+  "Claim" in the meter's header, saved as `dps_claim_only`. Claim = any
+  claim the character is a member of (fixed query, a self-join:
+  `claim_member_state m2 JOIN claim_member_state m ON claim_entity_id
+  WHERE m.player_entity_id = <player>`; rows live in the claim's region,
+  merged by the hub, `NetEvent::ClaimMates`; the user's 2 claims in
+  region 14: 92 members). Filtered rows are ranked among themselves (the
+  character's row always shows); DPS and share stay of the whole fight;
+  footer "Claim 1,234 DPS (40%) · group 3,000", "6 of 18".
 - **Window**: header (enemy name, "×3" when the group has seen several,
-  timer, ✕), health bar of the live ones together ("2 alive"), one bar
+  timer, All / Claim, ✕), the final room line, the mobs line, health bar of the live ones together
+  ("2 alive"), the pull line, one bar
   row per player (rank, name, DPS, share of the damage %; bar = DPS / top
   DPS; own row green), **15 rows visible, the rest scrolls**, and the
   player's row pinned below when ranked past 15 (user request). Hover:
@@ -722,10 +789,16 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   (`dps_origin`).
 - **When**: setting `dps_meter` (main window *DPS meter*, default
   **off**, user request; the note under the checkbox is the user's own
-  wording). Opens by itself while the character is in a **dungeon room**
+  wording). Opens by itself when the character enters a **dungeon room**
   (= its dimension is in `combat_dimension_state`, ~12 per region; the
-  user's T3 rooms were) and closes when they leave (`dps_window::sync`,
-  1s tick); ✕ hides it until they leave (`AppState::dps_dismissed`).
+  Armory's are 380–385, **not** its entrance room 379) and **stays open
+  until ✕** (user request: also after the boss dies and the collapse
+  moves everyone out, or they walk out, so the result can be read;
+  `dps_window::sync`, 1s tick). Outside, the room lines (final room,
+  mobs) hide and the last fight stays "Defeated". ✕ in a dungeon keeps
+  it closed for the rest of that dungeon (`AppState::dps_dismissed`,
+  cleared when the character is out); setting off or removing the
+  character also closes it.
 
 ## Status rules
 
@@ -1532,7 +1605,8 @@ connection. Replaced by the relay (user request).
   `minimap_overlay`
   (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
-  `dps_meter` (DPS meter in dungeons, default off), per character
+  `dps_meter` (DPS meter in dungeons, default off), `dps_claim_only`
+  (meter lists claim mates only, default off), per character
   `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /

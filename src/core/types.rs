@@ -91,6 +91,60 @@ pub struct Position {
     pub dimension: i64,
 }
 
+/// Online players in the dungeon the player is in, and in its final
+/// (boss) room (user request: is everyone at the boss?).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DungeonPresence {
+    pub final_room: i64,
+    pub in_final: usize,
+    pub total: usize,
+    /// The player is in the final room.
+    pub here: bool,
+}
+
+impl DungeonPresence {
+    pub fn everyone(&self) -> bool {
+        self.total > 0 && self.in_final >= self.total
+    }
+
+    pub fn percent(&self) -> f64 {
+        if self.total == 0 { 0.0 } else { self.in_final as f64 / self.total as f64 * 100.0 }
+    }
+}
+
+/// Mobs alive in the player's dungeon room, of how many it spawns (user
+/// request).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomMobs {
+    pub alive: usize,
+    /// Sum of the room's herds (None while the catalog isn't in).
+    pub total: Option<usize>,
+}
+
+impl RoomMobs {
+    pub fn percent_alive(&self) -> Option<f64> {
+        let total = self.total.filter(|t| *t > 0)?;
+        Some(self.alive as f64 / total as f64 * 100.0)
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::DungeonPresence;
+
+    #[test]
+    fn everyone_and_percent() {
+        let p = DungeonPresence { final_room: 385, in_final: 12, total: 15, here: true };
+        assert!(!p.everyone());
+        assert_eq!(p.percent(), 80.0);
+        assert!(DungeonPresence { in_final: 15, ..p }.everyone());
+        assert!(!DungeonPresence { in_final: 0, total: 0, ..p }.everyone());
+        let mobs = super::RoomMobs { alive: 7, total: Some(19) };
+        assert!((mobs.percent_alive().unwrap() - 36.84).abs() < 0.01);
+        assert_eq!(super::RoomMobs { alive: 0, total: None }.percent_alive(), None);
+    }
+}
+
 /// The overworld's dimension id (dungeon entrances and the player outside).
 pub const OVERWORLD: i64 = 1;
 

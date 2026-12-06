@@ -122,6 +122,12 @@ pub struct Model {
     /// In a dungeon room (relay `combat_dimension_state`): the DPS meter
     /// window opens.
     pub in_dungeon: bool,
+    /// Who's in the dungeon's final room (DPS meter window).
+    pub presence: Option<crate::core::types::DungeonPresence>,
+    /// Mobs alive in the current dungeon room (DPS meter window).
+    pub room_mobs: Option<crate::core::types::RoomMobs>,
+    /// Players sharing a claim with the character (DPS meter filter).
+    pub claim_mates: std::collections::HashSet<String>,
     /// DPS meter: the fight shown and every player's damage in it.
     pub dps: crate::core::combat::DpsMeter,
     /// Relay only (`health_state`, max = stats value 0).
@@ -186,7 +192,10 @@ impl Model {
             overworld: None,
             market: Vec::new(),
             dps: Default::default(),
+            claim_mates: Default::default(),
             in_dungeon: false,
+            presence: None,
+            room_mobs: None,
             health: None,
             max_health: None,
             sounds: Vec::new(),
@@ -328,6 +337,8 @@ impl Model {
                 }
                 self.health = player.as_ref().and_then(|p| p.health);
                 self.in_dungeon = player.as_ref().is_some_and(|p| p.in_dungeon && p.signed_in);
+                self.presence = player.as_ref().and_then(|p| p.presence).filter(|_| self.in_dungeon);
+                self.room_mobs = player.as_ref().and_then(|p| p.room_mobs).filter(|_| self.in_dungeon);
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 if let Some(p) = self.prospect.as_mut() {
@@ -361,6 +372,7 @@ impl Model {
             NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
             NetEvent::Dungeons(list) => self.handle_dungeons(list),
+            NetEvent::ClaimMates(mates) => self.claim_mates = mates.into_iter().collect(),
             NetEvent::Fights(fights) => {
                 // Same enemy type in one dungeon room = one group.
                 let room = self.position.filter(|_| self.in_dungeon).map(|p| p.dimension);
