@@ -77,6 +77,24 @@ pub struct Settings {
     /// character (user request; toggled on the meter).
     #[serde(default)]
     pub dps_claim_only: bool,
+    /// The boss cast bar, a thin window of the meter's windups (user
+    /// request; default on, user request) and where it was moved.
+    #[serde(default = "default_cast_bar")]
+    pub cast_bar: bool,
+    #[serde(default)]
+    pub cast_bar_origin: Option<(f32, f32)>,
+    /// T7 boss room alert: this many other players in the boss room (user
+    /// request, default 8).
+    #[serde(default = "default_boss_room_players")]
+    pub boss_room_players: u32,
+}
+
+fn default_cast_bar() -> bool {
+    true
+}
+
+fn default_boss_room_players() -> u32 {
+    crate::core::dungeons::DEFAULT_BOSS_ROOM_PLAYERS
 }
 
 fn default_dungeon_range() -> u32 {
@@ -146,6 +164,9 @@ pub struct SoundSettings {
     /// The T7 dungeon boss (Araknir Nest) turns defenseless (user
     /// request).
     pub boss_weakness: bool,
+    /// T7: 5%+ of the dungeon's players are in the boss room (user
+    /// request).
+    pub boss_room: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -162,6 +183,7 @@ impl Default for SoundSettings {
             prospect_spot: false,
             prospect_found: false,
             boss_weakness: false,
+            boss_room: false,
             volume: 0.5,
         }
     }
@@ -234,6 +256,9 @@ impl Default for Settings {
             minimap_scale: None,
             dps_meter: false,
             dps_claim_only: false,
+            cast_bar: default_cast_bar(),
+            cast_bar_origin: None,
+            boss_room_players: default_boss_room_players(),
         }
     }
 }

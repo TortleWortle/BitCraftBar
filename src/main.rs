@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod cast_window;
 mod core;
 mod dps_window;
 mod floating;
@@ -144,6 +145,7 @@ fn spawn_loops(
             let _ = cx.update(|cx| {
                 prospect_window::sync(&s, cx);
                 dps_window::sync(&s, cx);
+                cast_window::sync(&s, cx);
                 minimap_window::sync(&s, cx);
                 minimap_window::check_calibration(&s, cx);
             });

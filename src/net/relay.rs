@@ -16,14 +16,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
-use crate::core::combat::{Contribution, Fight, Threat};
+use crate::core::combat::{Cast, Contribution, Fight, Threat};
 use crate::core::placeables::{self, Category, Interaction, Placeable};
 use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
 use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
 use crate::core::types::{
-    BossWeakness, CraftInfo, Dungeon, DungeonPresence, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
+    BossWeakness, CraftInfo, Dungeon, DungeonPresence, EXIT_RADIUS, ExitGathering, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
     OVERWORLD, RawBuff, Site, TradeOffer, now,
 };
 
@@ -381,8 +381,14 @@ impl Feed {
                 let rooms = self.rooms_of(&network);
                 if rooms.len() > 1 {
                     q.insert(format!("SELECT location_state.* FROM location_state JOIN interior_collapse_trigger_state ON location_state.entity_id = interior_collapse_trigger_state.entity_id WHERE interior_collapse_trigger_state.dimension_network_entity_id = {network}"));
-                    for room in rooms {
+                    for room in &rooms {
                         q.insert(format!("SELECT mobile_entity_state.* FROM mobile_entity_state JOIN player_state ON mobile_entity_state.entity_id = player_state.entity_id WHERE mobile_entity_state.dimension = {room} AND player_state.signed_in = true"));
+                    }
+                    // The door to the boss room: the portal leading there
+                    // and where it stands (T7 gathering line).
+                    if let Some(last) = self.final_room(&rooms) {
+                        q.insert(format!("SELECT * FROM portal_state WHERE destination_dimension = {last}"));
+                        q.insert(format!("SELECT location_state.* FROM location_state JOIN portal_state ON location_state.entity_id = portal_state.entity_id WHERE portal_state.destination_dimension = {last}"));
                     }
                 }
             }
@@ -394,9 +400,21 @@ impl Feed {
                 q.insert(format!("SELECT * FROM health_state WHERE entity_id = {enemy}"));
                 // Its aggro list: who it aggroed on first (pulled it).
                 q.insert(format!("SELECT * FROM threat_state WHERE owner_entity_id = {enemy}"));
+                // Its windups (DPS window).
+                q.insert(format!("SELECT * FROM attack_timer WHERE attacker_entity_id = {enemy}"));
             }
             if let Some(player) = row.get(1).and_then(int).filter(|p| Some(*p) != user) {
                 q.insert(format!("SELECT * FROM player_username_state WHERE entity_id = {player}"));
+            }
+        }
+        // The enemies' attacks being wound up: the action's name and
+        // windup, and the target's name.
+        for row in self.store.rows("attack_timer") {
+            if let Some(action) = row.get(4).and_then(int) {
+                q.insert(format!("SELECT * FROM combat_action_desc WHERE id = {action}"));
+            }
+            if let Some(target) = row.get(3).and_then(int).filter(|t| Some(*t) != user && row.get(2).and_then(int) != Some(*t)) {
+                q.insert(format!("SELECT * FROM player_username_state WHERE entity_id = {target}"));
             }
         }
         // Players on those aggro lists (the puller may not have hit it).
@@ -414,6 +432,7 @@ impl Feed {
         for nest in self.nests_here() {
             q.insert(format!("SELECT * FROM active_buff_state WHERE entity_id = {nest}"));
             q.insert(format!("SELECT * FROM attack_timer WHERE attacker_entity_id = {nest}"));
+            q.insert(format!("SELECT * FROM ability_state WHERE owner_entity_id = {nest}"));
         }
         // Trade partner names.
         for row in self.store.rows("trade_session_state") {
@@ -830,7 +849,27 @@ impl Feed {
             .filter(|b| b.id == DEFENSELESS_BUFF)
             .map(|b| (b.start, b.start + b.duration))
             .reduce(|a, b| if b.0 > a.0 { b } else { a });
-        Some(BossWeakness { casting_at, active })
+        // `ability_state` = [entity_id, owner_entity_id, ability (sum,
+        // 2 = combatAction(id)), cooldown {timestamp (Unix ms), cooldown
+        // (s)}]: stamped when the cast lands (BitCraftPublic
+        // `set_combat_action_cooldown`; seen live: 29.0 at the buff's start).
+        let ready_at = self
+            .store
+            .rows("ability_state")
+            .filter(|r| r.get(1).is_some_and(|o| nests.contains(&key(o))))
+            .filter(|r| r.get(2).is_some_and(|a| tag(a) == Some(2) && a.get(1).and_then(int) == Some(DEFENSELESS_ACTION)))
+            .filter_map(|r| {
+                let cd = r.get(3)?;
+                let field = |name: &str, index: usize| match cd {
+                    Value::Object(o) => o.get(name),
+                    Value::Array(a) => a.get(index),
+                    _ => None,
+                };
+                let at = field("timestamp", 0)?.as_f64()? / 1000.0;
+                Some(at + field("cooldown", 1)?.as_f64()?)
+            })
+            .reduce(f64::max);
+        Some(BossWeakness { casting_at, active, ready_at })
     }
 
     /// Players sharing a claim with the character, the character included:
@@ -870,29 +909,71 @@ impl Feed {
             return None;
         }
         let here = self.position()?.dimension;
-        let rooms = self.rooms_of(&self.network_of(here)?);
+        let network = self.network_of(here)?;
+        let rooms = self.rooms_of(&network);
         if rooms.len() < 2 {
             return None;
         }
-        let mut triggers: HashMap<i64, usize> = HashMap::new();
-        for d in self.store.rows("location_state").filter_map(|r| r.get(4).and_then(int)).filter(|d| rooms.contains(d)) {
-            *triggers.entry(d).or_default() += 1;
-        }
-        let final_room = triggers.into_iter().max_by_key(|(d, n)| (*n, *d))?.0;
+        // The network is the dungeon's `dungeon_state` entity (checked
+        // live: the T7 Araknir Den in region 17, rooms 436 / 437).
+        let tier = self.dungeons().into_iter().find(|d| d.id == network).and_then(|d| d.tier);
+        let final_room = self.final_room(&rooms)?;
         let enemies = self.enemy_ids();
-        let players: Vec<i64> = self
+        // (room, x, z) of every online player in the dungeon.
+        let players: Vec<(i64, f64, f64)> = self
             .store
             .rows("mobile_entity_state")
             .filter(|r| !enemies.contains(&key(&r[0])))
-            .filter_map(|r| r.get(7).and_then(int))
-            .filter(|d| rooms.contains(d))
+            .filter_map(|r| Some((r.get(7).and_then(int)?, r.get(3).and_then(int)? as f64 / 1000.0, r.get(4).and_then(int)? as f64 / 1000.0)))
+            .filter(|(d, _, _)| rooms.contains(d))
             .collect();
-        Some(DungeonPresence {
-            final_room,
-            in_final: players.iter().filter(|d| **d == final_room).count(),
-            total: players.len(),
-            here: here == final_room,
-        })
+        let in_final = players.iter().filter(|(d, _, _)| *d == final_room).count();
+        // T7, in the room with the door to the boss room, all its mobs
+        // dead (user request): who's at the door.
+        let exit = self
+            .exit_portal(final_room)
+            .filter(|(room, _, _)| *room == here && tier == Some(crate::core::dungeons::BOSS_ROOM_ALERT_TIER))
+            .filter(|_| self.room_mobs().is_some_and(|m| m.alive == 0 && m.total.is_some()))
+            .map(|(room, x, z)| ExitGathering {
+                near: players.iter().filter(|(d, px, pz)| *d == room && (px - x).hypot(pz - z) <= EXIT_RADIUS).count(),
+                in_final,
+                total: players.len(),
+            });
+        Some(DungeonPresence { final_room, in_final, total: players.len(), here: here == final_room, tier, exit })
+    }
+
+    /// The final room of these rooms: where the dungeon's
+    /// `interior_collapse_trigger_state` entities are (their
+    /// `location_state` = [entity_id, chunk_index, x, z, dimension]; portals'
+    /// locations are in that table too and don't count).
+    fn final_room(&self, rooms: &[i64]) -> Option<i64> {
+        let portals: HashSet<String> = self.store.rows("portal_state").map(|r| key(&r[0])).collect();
+        let mut triggers: HashMap<i64, usize> = HashMap::new();
+        for d in self
+            .store
+            .rows("location_state")
+            .filter(|r| !portals.contains(&key(&r[0])))
+            .filter_map(|r| r.get(4).and_then(int))
+            .filter(|d| rooms.contains(d))
+        {
+            *triggers.entry(d).or_default() += 1;
+        }
+        triggers.into_iter().max_by_key(|(d, n)| (*n, *d)).map(|(d, _)| d)
+    }
+
+    /// The door into the final room: `portal_state` = [entity_id,
+    /// target_building_entity_id, destination_x, destination_z,
+    /// destination_dimension, enabled, ...] leading there, at its
+    /// `location_state` (room, x, z in small tiles). Checked live: the
+    /// Araknir Den's (region 17) stands in room 436 at 37, 1 (the room's
+    /// entrance at 46, 69) and leads to 437.
+    fn exit_portal(&self, final_room: i64) -> Option<(i64, f64, f64)> {
+        self.store
+            .rows("portal_state")
+            .filter(|p| p.get(4).and_then(int) == Some(final_room))
+            .filter_map(|p| self.store.get("location_state", &key(&p[0])))
+            .filter_map(|l| Some((l.get(4).and_then(int)?, l.get(2).and_then(int)? as f64, l.get(3).and_then(int)? as f64)))
+            .find(|(room, _, _)| *room != final_room)
     }
 
     /// Remembers the current position with the time the player last moved
@@ -1120,6 +1201,7 @@ impl Feed {
                     enemy,
                     contributions: Vec::new(),
                     threat: Vec::new(),
+                    casts: Vec::new(),
                 }
             });
             let name = self.player_name(&player);
@@ -1136,6 +1218,25 @@ impl Feed {
                 let threat = row.get(3).and_then(Value::as_f64).unwrap_or(0.0);
                 fight.threat.push(Threat { row: id, player, name, threat });
             }
+        }
+        // `attack_timer` = [scheduled_id, scheduled_at (sum, 1 = Time),
+        // attacker_entity_id, defender_entity_id, combat_action_id, …]:
+        // inserted at the cast, deleted when it lands. `combat_action_desc`
+        // = [name, id, …, lead_in_time (7), …] (pk is the name, so found
+        // by id).
+        for row in self.store.rows("attack_timer") {
+            let (Some(attacker), Some(lands_at)) = (row.get(2).map(key), row.get(1).and_then(|s| date(s.get(1)?))) else { continue };
+            let Some(fight) = fights.get_mut(&attacker) else { continue };
+            let action = row.get(4).and_then(int);
+            let desc = self.store.rows("combat_action_desc").find(|d| d.get(1).and_then(int) == action);
+            let target = row.get(3).map(key).filter(|t| *t != attacker);
+            fight.casts.push(Cast {
+                name: desc.and_then(|d| d.first()?.as_str().map(str::to_string)),
+                lands_at,
+                lead_in: desc.and_then(|d| d.get(7)?.as_f64()).filter(|l| *l > 0.0),
+                target_name: target.as_deref().and_then(|t| self.player_name(t)),
+                target,
+            });
         }
         fights.into_values().collect()
     }
@@ -2007,6 +2108,18 @@ mod tests {
         assert_eq!(feed.in_dungeon(), Some(true));
         // The player's own health isn't the enemy's.
         assert_eq!(feed.health(), Some(300.0));
+        // Windups: the enemy's attack timers, named by the action (row
+        // shapes as seen live), aimed at a player.
+        assert!(feed.wanted_lookups().contains("SELECT * FROM attack_timer WHERE attacker_entity_id = 50"));
+        feed.store.apply(&[update("attack_timer", &[], &["[1206240, [1, [1700000005000000]], 50, 9, 3, [2, []], [1, []]]"])]);
+        let wanted = feed.wanted_lookups();
+        assert!(wanted.contains("SELECT * FROM combat_action_desc WHERE id = 3"));
+        feed.store.apply(&[update("combat_action_desc", &[], &["[\"Bite\", 3, false, 1, 5.0, true, [], 0.7, 0.0]"])]);
+        let casts = &feed.fights()[0].casts;
+        assert_eq!(
+            casts,
+            &[Cast { name: Some("Bite".into()), lands_at: 1700000005.0, lead_in: Some(0.7), target: Some("9".into()), target_name: Some("Other".into()) }]
+        );
     }
 
     #[test]
@@ -2031,8 +2144,21 @@ mod tests {
         assert!(wanted.contains("SELECT * FROM attack_timer WHERE attacker_entity_id = 60"));
         assert_eq!(
             feed.boss_weakness(),
-            Some(BossWeakness { casting_at: None, active: Some((1796531819.0, 1796531834.0)) })
+            Some(BossWeakness { casting_at: None, active: Some((1796531819.0, 1796531834.0)), ready_at: None })
         );
+        assert!(wanted.contains("SELECT * FROM ability_state WHERE owner_entity_id = 60"));
+        // Its cooldown, as seen live (object in subscribe replies, array
+        // in updates); other abilities don't count.
+        feed.store.apply(&[update("ability_state", &[], &[
+            r#"{"entity_id":3,"owner_entity_id":60,"ability":[2,1996470085],"cooldown":{"timestamp":1796531819456,"cooldown":29.0}}"#,
+            "[4, 60, [2, 341023858], [1796589119009, 7.65]]",
+        ])]);
+        let ready = feed.boss_weakness().and_then(|w| w.ready_at).unwrap();
+        assert!((ready - 1796531848.456).abs() < 1e-3);
+        feed.store.apply(&[update("ability_state", &[r#"{"entity_id":3,"owner_entity_id":60,"ability":[2,1996470085],"cooldown":{"timestamp":1796531819456,"cooldown":29.0}}"#], &[
+            "[3, 60, [2, 1996470085], [1796531900000, 29.0]]",
+        ])]);
+        assert_eq!(feed.boss_weakness().and_then(|w| w.ready_at), Some(1796531929.0));
         // The player's own buffs aren't mixed up with the nest's.
         assert_eq!(feed.buffs().len(), 1);
         // Casting: the timer lands 1s later; other attacks don't count.
@@ -2041,6 +2167,19 @@ mod tests {
             "[2, [1, [1796531901000000]], 60, 7, 341023858, [2, []], [1, []]]",
         ])]);
         assert_eq!(feed.boss_weakness().and_then(|w| w.casting_at), Some(1796531900.0));
+    }
+
+    #[test]
+    fn exit_portal_to_the_final_room() {
+        let mut feed = Feed::new("7".into());
+        // Seen live (region 17): the door in room 436 leads to the boss
+        // room 437, which has one back; its location isn't a trigger.
+        feed.store.apply(&[
+            update("portal_state", &[], &["[501, 0, 12, 25, 437, true, false]", "[547, 0, 37, 1, 436, true, false]"]),
+            update("location_state", &[], &["[501, 1, 37, 1, 436]", "[547, 1, 12, 25, 437]", "[50, 1, 41, 31, 437]"]),
+        ]);
+        assert_eq!(feed.final_room(&[436, 437]), Some(437));
+        assert_eq!(feed.exit_portal(437), Some((436, 37.0, 1.0)));
     }
 
     #[test]
@@ -2072,7 +2211,7 @@ mod tests {
         ] {
             assert!(wanted.contains(q), "{q}");
         }
-        assert_eq!(feed.presence(), Some(DungeonPresence { final_room: 385, in_final: 2, total: 4, here: false }));
+        assert_eq!(feed.presence(), Some(DungeonPresence { final_room: 385, in_final: 2, total: 4, here: false, tier: None, exit: None }));
         // Mobs in room 382: two herds in the catalog (5 + 3), 6 alive; their
         // positions don't count as players.
         let mut moves = Vec::new();

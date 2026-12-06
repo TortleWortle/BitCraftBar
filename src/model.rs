@@ -95,6 +95,10 @@ pub struct Model {
     /// Prospecting sound cues ("right spot", "found").
     prospect_cues: prospecting::Cues,
     weakness_cue: crate::core::combat::WeaknessCue,
+    boss_room_alert: dungeons::BossRoomAlert,
+    /// Other players in the T7 boss room that alert (setting; set by
+    /// `AppState`).
+    pub boss_room_players: u32,
     /// Times searches from step 0 to the prize (setting `prospect_timer`).
     pub prospect_timer: prospecting::Stopwatch,
     /// Gather target whose death was handled (alerted or skipped).
@@ -127,6 +131,9 @@ pub struct Model {
     pub presence: Option<crate::core::types::DungeonPresence>,
     /// Mobs alive in the current dungeon room (DPS meter window).
     pub room_mobs: Option<crate::core::types::RoomMobs>,
+    /// The T7 boss's weakness (cast, buff, cooldown) while it's in the
+    /// player's room: the DPS meter's / cast bar's countdown.
+    pub weakness: Option<crate::core::types::BossWeakness>,
     /// Players sharing a claim with the character (DPS meter filter).
     pub claim_mates: std::collections::HashSet<String>,
     /// DPS meter: the fight shown and every player's damage in it.
@@ -182,6 +189,8 @@ impl Model {
             located_ping: None,
             prospect_cues: prospecting::Cues::default(),
             weakness_cue: Default::default(),
+            boss_room_alert: Default::default(),
+            boss_room_players: dungeons::DEFAULT_BOSS_ROOM_PLAYERS,
             prospect_timer: prospecting::Stopwatch::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
@@ -198,6 +207,7 @@ impl Model {
             in_dungeon: false,
             presence: None,
             room_mobs: None,
+            weakness: None,
             health: None,
             max_health: None,
             sounds: Vec::new(),
@@ -340,11 +350,21 @@ impl Model {
                 self.health = player.as_ref().and_then(|p| p.health);
                 self.in_dungeon = player.as_ref().is_some_and(|p| p.in_dungeon && p.signed_in);
                 self.presence = player.as_ref().and_then(|p| p.presence).filter(|_| self.in_dungeon);
+                // T7: people heading into the boss room (user request).
+                if let Some((others, total)) = self.boss_room_alert.update(self.presence.as_ref(), self.boss_room_players as usize) {
+                    if !self.is_loading {
+                        let pct = others as f64 / total as f64 * 100.0;
+                        let who = if others == 1 { "1 player is".to_string() } else { format!("{others} players are") };
+                        self.notify("Boss room", format!("{who} in the boss room ({pct:.0}% of {total})"));
+                        self.sounds.push(Sound::BossRoom);
+                    }
+                }
                 self.room_mobs = player.as_ref().and_then(|p| p.room_mobs).filter(|_| self.in_dungeon);
                 let weakness = player.as_ref().and_then(|p| p.weakness).filter(|_| self.in_dungeon);
                 if self.weakness_cue.update(weakness.as_ref(), now) {
                     self.sounds.push(Sound::BossWeakness);
                 }
+                self.weakness = weakness;
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 if let Some(p) = self.prospect.as_mut() {

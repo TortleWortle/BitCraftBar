@@ -100,6 +100,43 @@ pub struct BossWeakness {
     pub casting_at: Option<f64>,
     /// The buff's (start, end), the latest one.
     pub active: Option<(f64, f64)>,
+    /// When the boss can start casting it again (its `ability_state`
+    /// cooldown: last landing + 29s, so the buff comes ≥ 1s later). Past =
+    /// ready; when it actually casts is up to the game's enemy AI.
+    pub ready_at: Option<f64>,
+}
+
+/// Defenseless's cooldown counted from the cast's landing (30s − 1s
+/// lead-in, as the server stores it), for the countdown bar.
+pub const DEFENSELESS_COOLDOWN: f64 = 29.0;
+
+/// What the weakness countdown shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WeaknessPhase {
+    /// Being cast: lands at this time.
+    Casting(f64),
+    /// The buff is on until this time.
+    Active(f64),
+    /// On cooldown until this time.
+    Cooldown(f64),
+    /// Off cooldown: can come any moment.
+    Ready,
+}
+
+impl BossWeakness {
+    pub fn phase(&self, now: f64) -> Option<WeaknessPhase> {
+        if let Some(at) = self.casting_at.filter(|at| *at > now - 0.5) {
+            return Some(WeaknessPhase::Casting(at));
+        }
+        if let Some((_, end)) = self.active.filter(|(start, end)| *start <= now + 1.0 && *end > now) {
+            return Some(WeaknessPhase::Active(end));
+        }
+        match self.ready_at {
+            Some(at) if at > now => Some(WeaknessPhase::Cooldown(at)),
+            Some(_) => Some(WeaknessPhase::Ready),
+            None => None,
+        }
+    }
 }
 
 /// Online players in the dungeon the player is in, and in its final
@@ -111,6 +148,48 @@ pub struct DungeonPresence {
     pub total: usize,
     /// The player is in the final room.
     pub here: bool,
+    /// The dungeon's tier (`Dungeon::tier`; 7 = Araknir Den).
+    pub tier: Option<i64>,
+    /// T7, once the room before the boss room is cleared: who's gathered
+    /// at its exit (user request).
+    pub exit: Option<ExitGathering>,
+}
+
+/// Players gathered at the door to the boss room (user request, T7: once
+/// the first room is cleared, are all players near its exit? "allow 5
+/// players to be missing when in a group > 80"). Players already in the
+/// boss room count as there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExitGathering {
+    /// Online players within `EXIT_RADIUS` of the exit portal.
+    pub near: usize,
+    /// Online players already in the boss room.
+    pub in_final: usize,
+    /// Online players in the dungeon.
+    pub total: usize,
+}
+
+/// Small tiles from the exit portal that count as "at the door".
+pub const EXIT_RADIUS: f64 = 12.0;
+
+impl ExitGathering {
+    pub fn gathered(&self) -> usize {
+        (self.near + self.in_final).min(self.total)
+    }
+
+    pub fn missing(&self) -> usize {
+        self.total - self.gathered()
+    }
+
+    /// Players allowed to be missing: 5 in a group of more than 80, else
+    /// none (the user's rule).
+    pub fn allowed_missing(&self) -> usize {
+        if self.total > 80 { 5 } else { 0 }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.total > 0 && self.missing() <= self.allowed_missing()
+    }
 }
 
 impl DungeonPresence {
@@ -147,7 +226,7 @@ mod presence_tests {
 
     #[test]
     fn everyone_and_percent() {
-        let p = DungeonPresence { final_room: 385, in_final: 12, total: 15, here: true };
+        let p = DungeonPresence { final_room: 385, in_final: 12, total: 15, here: true, tier: Some(3), exit: None };
         assert!(!p.everyone());
         assert_eq!(p.percent(), 80.0);
         assert!(DungeonPresence { in_final: 15, ..p }.everyone());
@@ -157,6 +236,23 @@ mod presence_tests {
         assert!((mobs.percent_cleared().unwrap() - 63.16).abs() < 0.01);
         assert_eq!(super::RoomMobs { alive: 0, total: Some(19) }.percent_cleared(), Some(100.0));
         assert_eq!(super::RoomMobs { alive: 0, total: None }.percent_cleared(), None);
+    }
+
+    #[test]
+    fn exit_gathering_allows_five_missing_over_80() {
+        use super::ExitGathering;
+        let g = |near, in_final, total| ExitGathering { near, in_final, total };
+        // 80 players: everyone must be there.
+        assert!(!g(79, 0, 80).ready());
+        assert!(g(78, 2, 80).ready());
+        // 81+: 5 may be missing.
+        assert!(g(76, 0, 81).ready());
+        assert!(!g(75, 0, 81).ready());
+        assert_eq!(g(75, 0, 81).missing(), 6);
+        // Small groups: all of them; nobody: not ready.
+        assert!(g(4, 0, 4).ready());
+        assert!(!g(3, 0, 4).ready());
+        assert!(!g(0, 0, 0).ready());
     }
 }
 
@@ -319,6 +415,20 @@ pub struct PlayerSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weakness_phases() {
+        // Landed at 100: buff 100–115, castable again at 129.
+        let w = BossWeakness { casting_at: Some(100.0), active: Some((100.0, 115.0)), ready_at: Some(129.0) };
+        assert_eq!(w.phase(99.5), Some(WeaknessPhase::Casting(100.0)));
+        assert_eq!(w.phase(101.0), Some(WeaknessPhase::Active(115.0)));
+        assert_eq!(w.phase(120.0), Some(WeaknessPhase::Cooldown(129.0)));
+        assert_eq!(w.phase(130.0), Some(WeaknessPhase::Ready));
+        // The next cast wins over the cooldown.
+        let next = BossWeakness { casting_at: Some(131.0), ..w };
+        assert_eq!(next.phase(130.2), Some(WeaknessPhase::Casting(131.0)));
+        assert_eq!(BossWeakness { casting_at: None, active: None, ready_at: None }.phase(0.0), None);
+    }
 
     #[test]
     fn rough_durations() {

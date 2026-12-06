@@ -81,6 +81,23 @@ pub struct Fight {
     pub contributions: Vec<Contribution>,
     /// The enemy's aggro list (`threat_state` owned by it).
     pub threat: Vec<Threat>,
+    /// Attacks it's winding up (`attack_timer`).
+    pub casts: Vec<Cast>,
+}
+
+/// An attack an enemy is winding up (user request: show the boss's
+/// windups in the DPS window).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cast {
+    /// `combat_action_desc.name` ("Web Throw").
+    pub name: Option<String>,
+    /// When it lands (Unix s).
+    pub lands_at: f64,
+    /// The action's windup (`lead_in_time`, s): the bar's length.
+    pub lead_in: Option<f64>,
+    /// Who it's aimed at (None: itself).
+    pub target: Option<String>,
+    pub target_name: Option<String>,
 }
 
 /// One player on an enemy's aggro list.
@@ -164,6 +181,8 @@ pub struct Segment {
     /// current stretch started (DPS doesn't drop between pulls).
     fought: f64,
     fighting_since: Option<f64>,
+    /// Windups of its live enemies, soonest first.
+    casts: Vec<Cast>,
 }
 
 /// One meter row.
@@ -197,12 +216,20 @@ impl Segment {
             names: HashMap::new(),
             fought: 0.0,
             fighting_since: None,
+            casts: Vec::new(),
         }
+    }
+
+    /// Attacks its live enemies are winding up, soonest first.
+    pub fn casts(&self) -> &[Cast] {
+        &self.casts
     }
 
     /// `fights`: this group's enemies that are alive now; others it saw
     /// before are dead.
     fn update(&mut self, fights: &[&Fight], now: f64) {
+        self.casts = fights.iter().flat_map(|f| f.casts.iter().cloned()).collect();
+        self.casts.sort_by(|a, b| a.lands_at.total_cmp(&b.lands_at));
         let mut fresh_start = false;
         for e in self.enemies.values_mut() {
             e.alive = false;
@@ -438,14 +465,15 @@ mod tests {
                 .map(|(i, (p, v))| Contribution { row: i as i64, player: p.to_string(), name: None, value: *v })
                 .collect(),
             threat: Vec::new(),
+            casts: Vec::new(),
         }
     }
 
     #[test]
     fn weakness_cue_once_per_window() {
         let mut cue = WeaknessCue::default();
-        let cast = |at| BossWeakness { casting_at: Some(at), active: None };
-        let buff = |start: f64| BossWeakness { casting_at: None, active: Some((start, start + 15.0)) };
+        let cast = |at| BossWeakness { casting_at: Some(at), active: None, ready_at: None };
+        let buff = |start: f64| BossWeakness { casting_at: None, active: Some((start, start + 15.0)), ready_at: None };
         // An old window (app start, entering the room): nothing.
         assert!(!cue.update(Some(&buff(70.0)), 100.0));
         assert!(!cue.update(None, 100.0));

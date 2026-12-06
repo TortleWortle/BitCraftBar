@@ -18,8 +18,8 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 
-use crate::core::combat::{MeterRow, Segment};
-use crate::core::types::{DungeonPresence, RoomMobs, group_thousands, now};
+use crate::core::combat::{Cast, MeterRow, Segment};
+use crate::core::types::{BossWeakness, DEFENSELESS_COOLDOWN, DungeonPresence, ExitGathering, RoomMobs, WeaknessPhase, group_thousands, now};
 use crate::ui::{AppState, Theme};
 
 const WIDTH: f32 = 260.0;
@@ -32,6 +32,13 @@ const OTHERS_RGB: u32 = 0x0a84ff;
 const SELF_RGB: u32 = 0x30d158;
 const HEALTH_RGB: u32 = 0xff375f;
 const WAITING_RGB: u32 = 0xff9f0a;
+/// Enemy windups (user request: the boss's attacks being wound up).
+pub(crate) const WINDUP_RGB: u32 = 0xbf5af2;
+/// At most this many windup rows.
+const WINDUPS_SHOWN: usize = 3;
+/// A windup whose landing time just passed stays this long (its row is
+/// deleted when it lands; the delete can arrive a bit later).
+pub(crate) const WINDUP_HOLD: f64 = 0.3;
 
 pub type Handle = WindowHandle<DpsWindow>;
 
@@ -220,6 +227,20 @@ fn mobs_line(mobs: &RoomMobs, theme: Theme) -> impl IntoElement {
     )
 }
 
+/// Players at the door to the boss room (user request, T7 once the first
+/// room is cleared): green "Everyone's at the door" (or "Ready · 3
+/// missing" when a group over 80 may miss 5), else orange "12 missing";
+/// gathered / total on the right, bar = gathered part.
+fn exit_row(g: &ExitGathering, theme: Theme) -> impl IntoElement {
+    let (text, color) = match (g.ready(), g.missing()) {
+        (true, 0) => ("Everyone's at the door".to_string(), SELF_RGB),
+        (true, n) => (format!("Ready · {n} missing"), SELF_RGB),
+        (false, n) => (format!("{n} missing"), WAITING_RGB),
+    };
+    let fraction = if g.total == 0 { 0.0 } else { g.gathered() as f64 / g.total as f64 };
+    bar_row(fraction, rgb(color), text, format!("{} / {}", g.gathered(), g.total), theme)
+}
+
 /// Width of the label column ("Room", "In Combat").
 const LABEL_WIDTH: f32 = 58.0;
 
@@ -304,11 +325,27 @@ impl Render for DpsWindow {
         if let Some(mobs) = m.room_mobs {
             body.push(mobs_line(&mobs, theme).into_any_element());
         }
+        // T7, room cleared: everyone gathered at the boss room's door?
+        if let Some(g) = m.presence.and_then(|p| p.exit) {
+            body.push(labeled("Boss door", exit_row(&g, theme), theme).into_any_element());
+        }
+        // T7 boss: Defenseless countdown (user request).
+        if let Some((text, right, fraction, color, casting)) = m.weakness.and_then(|w| weakness_text(&w, now)) {
+            if casting {
+                window.request_animation_frame();
+            }
+            body.push(labeled("Weakness", bar_row(fraction, rgb(color), text, right, theme), theme).into_any_element());
+        }
         match segment {
             None => body.push(
                 div().text_color(theme.secondary).child("No fight yet: damage shows once someone hits an enemy").into_any_element(),
             ),
             Some(s) => {
+                // Windup bars move smoothly: redraw every frame while any
+                // is shown.
+                if s.casts().iter().any(|c| c.lands_at > now - WINDUP_HOLD) {
+                    window.request_animation_frame();
+                }
                 let claim = state.settings.dps_claim_only.then_some(&m.claim_mates);
                 body.extend(fight(s, &self.user_id, claim, now, theme))
             }
@@ -403,6 +440,18 @@ fn fight(
     };
     let count = if alive > 0 { format!("{alive} alive") } else { String::new() };
     out.push(labeled("In Combat", bar_row(fraction, rgb(HEALTH_RGB), text, count, theme), theme).into_any_element());
+    // Attacks the shown enemies are winding up (`attack_timer`): the bar
+    // fills over the windup, time until it lands on the right.
+    let casts: Vec<_> = s.casts().iter().filter(|c| c.lands_at > now - WINDUP_HOLD).take(WINDUPS_SHOWN).collect();
+    // One row stays while the fight is on, so the window doesn't jump
+    // with every attack.
+    if casts.is_empty() && alive > 0 {
+        out.push(labeled("Windup", bar_row(0.0, rgb(WINDUP_RGB), "–".into(), String::new(), theme), theme).into_any_element());
+    }
+    for c in casts {
+        let (text, right, fraction) = windup_text(c, user, now);
+        out.push(labeled("Windup", bar_row(fraction, rgb(WINDUP_RGB), text, right, theme), theme).into_any_element());
+    }
     if let Some(line) = pull_line(s) {
         out.push(div().text_size(px(11.0)).text_color(theme.secondary).child(line).into_any_element());
     }
@@ -481,6 +530,43 @@ fn fight(
             .into_any_element(),
     );
     out
+}
+
+/// A windup's texts and bar: "Web Throw → you", "0.6s" (or "now"), and
+/// how much of the windup has passed (0–1). Shared with the cast bar.
+pub(crate) fn windup_text(c: &Cast, user: &str, now: f64) -> (String, String, f64) {
+    let left = c.lands_at - now;
+    let fraction = c.lead_in.map_or(1.0, |lead| 1.0 - left / lead).clamp(0.0, 1.0);
+    let name = c.name.clone().unwrap_or_else(|| "Attack".into());
+    let text = match &c.target {
+        Some(t) if t == user => format!("{name} → you"),
+        Some(_) => format!("{name} → {}", c.target_name.clone().unwrap_or_else(|| "player".into())),
+        None => name,
+    };
+    let right = if left > 0.0 { format!("{left:.1}s") } else { "now".into() };
+    (text, right, fraction)
+}
+
+/// The T7 boss's Defenseless state for its countdown bar (DPS meter and
+/// cast bar): text, time, fill (0–1), bar color, and whether it's being
+/// cast (redraw every frame then). None when nothing is known.
+pub(crate) fn weakness_text(w: &BossWeakness, now: f64) -> Option<(String, String, f64, u32, bool)> {
+    let secs = |at: f64| format!("{:.0}s", (at - now).max(0.0).ceil());
+    Some(match w.phase(now)? {
+        WeaknessPhase::Casting(at) => {
+            let left = at - now;
+            let right = if left > 0.0 { format!("{left:.1}s") } else { "now".into() };
+            ("Defenseless casting".into(), right, 1.0 - left / 1.0, WINDUP_RGB, true)
+        }
+        WeaknessPhase::Active(end) => {
+            let duration = w.active.map_or(15.0, |(start, end)| end - start).max(1.0);
+            ("Defenseless".into(), format!("{} left", secs(end)), (end - now) / duration, SELF_RGB, false)
+        }
+        WeaknessPhase::Cooldown(at) => {
+            ("Defenseless ready in".into(), secs(at), 1.0 - (at - now) / DEFENSELESS_COOLDOWN, WAITING_RGB, false)
+        }
+        WeaknessPhase::Ready => ("Defenseless ready".into(), "any moment".into(), 1.0, WAITING_RGB, false),
+    })
 }
 
 /// A WoW-style row: a bar filled to `fraction` behind a left and a right

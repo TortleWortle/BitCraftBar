@@ -219,7 +219,9 @@ settings**, the **Sections** table (see Placeables: per section a
 *Show* and a *Notify* checkbox), the **Prospecting** checkboxes
 (window on/off, map turns with the character, minimap overlay, search
 timer; see
-Prospecting), the **DPS meter** checkbox (see DPS meter), the
+Prospecting), the **DPS meter** and **boss cast bar** checkboxes and
+the **T7 boss room alert** player count (see DPS meter, Notifications),
+the
 **escaped fish** alert toggles (see
 Notifications), the
 **nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
@@ -722,7 +724,7 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   damaged it first, also when the meter joins mid-fight. Seen live: an
   enemy aggroed a player with threat 0 (walked into range), attacked them
   twice (`attack_timer` = queued attacks, attacker → defender; gone once
-  fired, not used), and another player hit it first 5.7s later.
+  fired; shown as Windups), and another player hit it first 5.7s later.
   Lookup per enemy `threat_state WHERE owner_entity_id = …` (+ names of
   those players). Kept per enemy as the lowest ids seen
   (`Segment::pull`), so a puller who dies and leaves the list stays;
@@ -771,6 +773,25 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   Jakyl = 19 = the live count; the boss room = 1 Feral Sentinel; room 380
   = 5 + 4 × 3 + 1 mini boss. Enemy positions are told apart from
   players' by their `enemy_state` row (the final room count skips them).
+- **Boss door** (user request: "for t7 when the entire first room is
+  cleared show an indication if all (allow 5 players to be missing when
+  in a group > 80) players are near the dungeon exit to the boss room"):
+  a **Boss door** line under Room, only in the T7 dungeon (Araknir Den),
+  in the room with the door to the boss room, once its mobs are all
+  dead (Room = Cleared). "Everyone's at the door" / "Ready · 3 missing"
+  (green) or "12 missing" (orange), gathered / total on the right, bar
+  = gathered part (`core::types::ExitGathering`, tested). Gathered =
+  online players within 12 small tiles (`EXIT_RADIUS`, a guess) of the
+  exit portal, plus those already in the boss room; total = online
+  players in the dungeon (same as the final room line). Ready when at
+  most 0 are missing, or 5 when more than 80 are in the dungeon. The
+  door: `portal_state` = [entity_id, target_building_entity_id,
+  destination_x, destination_z, destination_dimension, enabled, …]
+  leading to the final room (lookup), at its `location_state` (lookup,
+  joined); checked live in region 17: room 436's door at 37, 1 leads to
+  437 (the room's entrance is at 46, 69). Portal locations don't count
+  as collapse triggers (`Feed::final_room`). Not seen in a real run
+  yet; no sound or notification (not asked for).
 - **Claim filter** (user request: "a toggle on the dps window itself to
   filter showing only people that are part of your own claim"): "All" /
   "Claim" in the meter's header, saved as `dps_claim_only`. Claim = any
@@ -782,16 +803,55 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   character's row always shows); DPS and share stay of the whole fight;
   footer "Claim 1,234 DPS (40%) · group 3,000", "6 of 18".
 - **Window**: header (enemy name, "×3" when the group has seen several,
-  timer, All / Claim, ✕), the final room line, the **Room** line (mobs),
+  timer, All / Claim, ✕), the final room line, the **Room** line (mobs), the **Boss door**
+  line (T7),
   the **In Combat** line (health bar of the fight's live enemies
   together, "2 alive" / "1 alive" on the right; labels user request,
-  `dps_window::labeled`), the pull line, one bar
+  `dps_window::labeled`), the **Windup** rows (see below), the pull
+  line, one bar
   row per player (rank, name, DPS, share of the damage %; bar = DPS / top
   DPS; own row green), **15 rows visible, the rest scrolls**, and the
   player's row pinned below when ranked past 15 (user request). Hover:
   damage + share. Footer: group DPS, player count.
   Always on top, no focus, movable, position saved per character
   (`dps_origin`).
+- **Windups** (user request: "show boss attack windups in the dps
+  window"): attacks the shown group's live enemies are winding up, under
+  *In Combat*: "Web Throw → you" / "→ <player>" (nothing for self-casts
+  like Defenseless), a purple bar filling over the windup and the time
+  until it lands ("0.6s", "now"), soonest first, at most 3
+  (`WINDUPS_SHOWN`). One empty row stays while the fight is on so the
+  window (sized to its content) doesn't jump with every attack. Redrawn
+  every frame while one shows (`request_animation_frame`). Data:
+  `attack_timer` = [scheduled_id, scheduled_at (sum, 1 = Time; when it
+  lands), attacker_entity_id, defender_entity_id, combat_action_id, …],
+  inserted at the cast and deleted when it lands (seen live for Bite,
+  0.7s windup: rows arrived 0.5–0.7s before landing, so the bar starts
+  partly filled by the relay's delay). Lookup per enemy with contribution
+  rows (`attack_timer WHERE attacker_entity_id = …`), per action
+  `combat_action_desc WHERE id = …` (name 0, lead_in_time 7; pk is the
+  name, so found by id), and the target's `player_username_state`. Mobs'
+  basic attacks show too when their group is shown (not filtered, a
+  boss's "auto" attacks like Captain's Cleave matter). Not seen in a
+  real fight yet.
+- **Cast bar** (`src/cast_window.rs`, user request: "make this combat
+  bar a separate thin window I can pop under the boss name (toggle in
+  settings)"): the windup bar alone in a thin (280×22) always-on-top,
+  no-focus window the user drags under the boss's name in the game. The
+  soonest windup of the meter's shown enemy ("Web Throw → you", "0.6s",
+  purple fill over the windup; `dps_window::windup_text`, shared with the
+  meter's rows); else the T7 boss's Defenseless countdown (see T7 boss
+  weakness); idle: an empty bar with the enemy's name (or "Boss
+  windups") so it can be found and moved. **In the T7 dungeon only
+  Defenseless** (user request: "only care about the Defenceless active,
+  ready status etc. Not the other abilities"): no windups there, the
+  boss's or the adds', just the countdown / cast / active phases; idle
+  "Defenseless" (e.g. in the first room). One window, for the first
+  tracked character in a dungeon room; open while one is (`sync`, 1s
+  tick), closed otherwise; works without the meter window open. Setting
+  `cast_bar` (main window, under the DPS meter checkbox; default **on**, user request);
+  position `cast_bar_origin` (default: top middle of the main display).
+  Not seen on screen yet.
 - **When**: setting `dps_meter` (main window *DPS meter*, default
   **off**, user request; the note under the checkbox is the user's own
   wording). Opens by itself when the character enters a **dungeon room**
@@ -832,6 +892,29 @@ player dagger ability's and the Immortal / Captain cleaves', not this.)
   activation wasn't reported).
   Predicting from the 30s cooldown was left out: the AI needn't cast it
   the moment it's ready.
+- **Code check** (BitCraftPublic, `BitCraftServer/packages/game/src`,
+  user's pointer): an enemy's `attack_start` inserts the `attack_timer`
+  row at the cast, `scheduled_at` = now + lead-in, with no exception
+  for self-targeted actions, so the 1s-early row should come. Which
+  action an enemy uses, and when, is decided by an outside AI service
+  that calls `attack_start` as admin; that service isn't in the repo,
+  so the exact cast moment can't be predicted.
+- **Countdown** (user request, "Defenseless ready … would be nice"):
+  `ability_state` (public) = [entity_id, owner_entity_id, ability (sum,
+  2 = combatAction(id)), cooldown {timestamp (Unix ms), cooldown (s)}],
+  one row per enemy ability (lookup per nest). The server stamps it
+  when the cast **lands** with cooldown − lead-in (Defenseless: 29s;
+  `set_combat_action_cooldown`; seen live: 29.0 at the buff's start,
+  Web Throw 7.65, Poisonous Barbs 14.65). So `BossWeakness::ready_at` =
+  timestamp + cooldown = the earliest next cast; the buff can't come
+  before that + 1s. Enemies get no shared (global) cooldown.
+  `BossWeakness::phase` (tested): casting (purple, "0.6s") → active
+  (green, "12s left") → cooldown (orange "Defenseless ready in 12s",
+  bar fills over the 29s) → "Defenseless ready · any moment" (full
+  orange; when it really casts is the AI's call, likely within its 1–5s
+  awareness tick, unverified). Shown as a **Weakness** row in the DPS
+  meter (under Room) and on the **cast bar** while no windup shows
+  (`dps_window::weakness_text`, shared). Not seen in a real fight yet.
 - **Cue** (`combat::WeaknessCue`, tested): one sound per window, at the
   cast when seen, else at the buff's start; the same window is matched
   within 20s (cast landing vs buff start), a buff started > 10s ago
@@ -943,6 +1026,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
+| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window DPS meter section, "T7 boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
 animals need care can be switched off per section (main window *Sections*, *Notify*).
@@ -971,8 +1055,10 @@ when **another player starts a trade** (user request; with the
 (with its notification, once per dungeon however many characters are
 near it), and two **prospecting** cues (user request, "optionally"; no
 notification, see Prospecting): **on the next step's spot** and **step
-found**, and the **T7 boss turning defenseless** (user request; see T7
-boss weakness). The **escaped fish** sound (four quick
+found**, the **T7 boss turning defenseless** (user request; see T7
+boss weakness), and **5%+ of the T7 dungeon's players in its boss
+room** (user request; with its notification; the player count is a
+setting). The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
 which is switched per rarity (see Notifications).
 Each is a checkbox (all off by default) and applies to every character;
@@ -986,6 +1072,7 @@ sound files): two low knocks + a higher note = resource depleted,
 three quick rising notes = trade request, a bell up, down, then up an
 octave = dungeon respawned, a soft high double ping = on the prospecting
 spot, two quick high notes and a higher one = T7 boss defenseless,
+a low call up a fifth, twice = T7 boss room filling,
 a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
@@ -1007,6 +1094,7 @@ src/prospect_window.rs  Prospecting window (auto open/close, minimap,
 src/minimap_window.rs  Search area over the game's minimap (click-through,
                    calibration)
 src/dps_window.rs  DPS meter (auto open/close in dungeons)
+src/cast_window.rs Boss cast bar (the meter's windups in a thin window)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; notifications; label text
@@ -1165,7 +1253,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs and casts | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
@@ -1648,7 +1736,9 @@ connection. Replaced by the relay (user request).
   (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
   `dps_meter` (DPS meter in dungeons, default off), `dps_claim_only`
-  (meter lists claim mates only, default off), per character
+  (meter lists claim mates only, default off), `cast_bar` (boss cast
+  bar window, default on) / `cast_bar_origin`, `boss_room_players`
+  (T7 boss room alert: other players in it, default 8), per character
   `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /

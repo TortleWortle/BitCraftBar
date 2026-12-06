@@ -341,6 +341,12 @@ impl MainWindow {
                 prefs.boss_weakness,
                 |p, v| p.boss_weakness = v,
             ))
+            .child(toggle(
+                "snd-boss-room",
+                "T7: players went into the boss room (count under DPS meter)",
+                prefs.boss_room,
+                |p, v| p.boss_room = v,
+            ))
             .child(
                 div()
                     .flex()
@@ -464,7 +470,9 @@ impl MainWindow {
     /// dungeon. The note under the toggle is the user's own wording.
     fn dps_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
         let on = state.settings.dps_meter;
+        let cast_bar = state.settings.cast_bar;
         let st = self.state.clone();
+        let st_cast = self.state.clone();
         div()
             .flex()
             .flex_col()
@@ -490,6 +498,49 @@ impl MainWindow {
             .child(div().text_color(theme.secondary).child(
                 "By using this feature I acknowledge that Tony's tool is probably better and more thought out, as this project is currently still slop",
             ))
+            .child(
+                div()
+                    .id("cast-bar")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(checkbox(cast_bar, theme))
+                    .child("Boss cast bar: the windups in a thin window to put under the boss name")
+                    .on_click(move |_, _, cx: &mut App| {
+                        st_cast.update(cx, |s, cx| {
+                            s.settings.cast_bar = !cast_bar;
+                            s.settings.save();
+                            cx.notify();
+                        })
+                    }),
+            )
+            .child(self.boss_room_setting(state, theme))
+    }
+
+    /// T7 boss room alert threshold (user request: configurable number of
+    /// players, default 8): minus / plus around the count.
+    fn boss_room_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
+        let players = state.settings.boss_room_players;
+        let step = |id: usize, label: &'static str, to: u32| {
+            let st = self.state.clone();
+            choice(("boss-room", id), label.to_string(), false, theme).on_click(move |_, _, cx: &mut App| {
+                st.update(cx, |s, cx| {
+                    s.settings.boss_room_players = to;
+                    s.settings.save();
+                    cx.notify();
+                })
+            })
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child("T7 boss room alert when")
+            .child(step(0, "−", players.saturating_sub(1).max(1)))
+            .child(div().min_w(px(20.0)).flex().justify_center().font_weight(FontWeight::SEMIBOLD).child(players.to_string()))
+            .child(step(1, "+", (players + 1).min(99)))
+            .child(div().text_color(theme.secondary).child("other players are in it"))
     }
 
     /// Escaped fish alerts (user request): one checkbox per rarity the

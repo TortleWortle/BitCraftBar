@@ -94,6 +94,7 @@ pub struct AppState {
     pub prospect_dismissed: HashMap<String, String>,
     /// Open DPS meter windows by user id (`crate::dps_window`).
     pub dps_windows: HashMap<String, crate::dps_window::Handle>,
+    pub cast_window: Option<crate::cast_window::Handle>,
     /// Characters whose DPS meter the user closed: not reopened until they
     /// leave the dungeon.
     pub dps_dismissed: std::collections::HashSet<String>,
@@ -147,6 +148,7 @@ impl AppState {
             prospect_windows: HashMap::new(),
             prospect_dismissed: HashMap::new(),
             dps_windows: HashMap::new(),
+            cast_window: None,
             dps_dismissed: Default::default(),
             minimap_window: None,
             minimap_unlocked: false,
@@ -233,6 +235,7 @@ impl AppState {
         for m in &mut self.characters {
             m.dungeon_filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
             m.dungeon_lead = self.settings.dungeon_alert_lead as f64;
+            m.boss_room_players = self.settings.boss_room_players;
             for command in m.take_commands() {
                 let _ = self.net.send(command);
             }
@@ -288,6 +291,7 @@ impl AppState {
                     Sound::ProspectSpot => prefs.prospect_spot,
                     Sound::ProspectFound => prefs.prospect_found,
                     Sound::BossWeakness => prefs.boss_weakness,
+                    Sound::BossRoom => prefs.boss_room,
                     // Played with their notifications (above).
                     Sound::EscapedFish | Sound::DungeonRespawned => true,
                 };

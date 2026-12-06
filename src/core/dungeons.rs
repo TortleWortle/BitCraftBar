@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::types::Dungeon;
+use crate::core::types::{Dungeon, DungeonPresence};
 
 /// Default range (settings `dungeon_range`), small hex tiles: around one
 /// dungeon's surroundings plus its nearest neighbors (region 14's
@@ -122,8 +122,75 @@ pub fn distance_string(tiles: f64) -> Option<String> {
     tiles.is_finite().then(|| format!("{} tiles", crate::core::types::group_thousands(tiles.round() as i64)))
 }
 
+/// The T7 dungeon (Araknir Den), where the boss room alert applies.
+pub const BOSS_ROOM_ALERT_TIER: i64 = 7;
+/// Alert once this many other players are in the boss room (user
+/// request: configurable, "default to 8"; it first was 5% of the
+/// dungeon's players).
+pub const DEFAULT_BOSS_ROOM_PLAYERS: u32 = 8;
+
+/// "People are going into the boss room" (user request, T7 only): fires
+/// when the online players in the final room, the character left out
+/// (going in yourself isn't news), reach `min_players` (setting).
+/// Once until the boss room is empty again (wipe, collapse) or the
+/// character leaves the dungeon. Already past 5% when first seen
+/// (entering the dungeon, app start) alerts too: they're in there.
+#[derive(Debug, Default)]
+pub struct BossRoomAlert {
+    /// The final room alerted for (None: armed).
+    alerted: Option<i64>,
+}
+
+impl BossRoomAlert {
+    /// (others in the boss room, players in the dungeon) when it fires.
+    pub fn update(&mut self, presence: Option<&DungeonPresence>, min_players: usize) -> Option<(usize, usize)> {
+        let Some(p) = presence.filter(|p| p.tier == Some(BOSS_ROOM_ALERT_TIER)) else {
+            self.alerted = None;
+            return None;
+        };
+        let others = p.in_final - usize::from(p.here && p.in_final > 0);
+        if others == 0 || self.alerted.is_some_and(|room| room != p.final_room) {
+            self.alerted = None;
+        }
+        if self.alerted.is_none() && others > 0 && others >= min_players {
+            self.alerted = Some(p.final_room);
+            return Some((others, p.total));
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boss_room_alert_at_player_count() {
+        use super::{BossRoomAlert, DungeonPresence};
+        let p = |in_final, total, here, tier| DungeonPresence { final_room: 437, in_final, total, here, tier: Some(tier), exit: None };
+        let mut a = BossRoomAlert::default();
+        // Alert at 8 others: 0 and 7 aren't enough.
+        assert_eq!(a.update(Some(&p(0, 40, false, 7)), 8), None);
+        assert_eq!(a.update(Some(&p(7, 40, false, 7)), 8), None);
+        // 8: alert, once.
+        assert_eq!(a.update(Some(&p(8, 40, false, 7)), 8), Some((8, 40)));
+        assert_eq!(a.update(Some(&p(12, 40, false, 7)), 8), None);
+        // Room empties (wipe / collapse): armed again.
+        assert_eq!(a.update(Some(&p(0, 40, false, 7)), 8), None);
+        assert_eq!(a.update(Some(&p(9, 40, false, 7)), 8), Some((9, 40)));
+        // The character doesn't count.
+        let mut a = BossRoomAlert::default();
+        assert_eq!(a.update(Some(&p(8, 15, true, 7)), 8), None);
+        assert_eq!(a.update(Some(&p(9, 15, true, 7)), 8), Some((8, 15)));
+        // Other tiers: never.
+        let mut a = BossRoomAlert::default();
+        assert_eq!(a.update(Some(&p(10, 20, false, 3)), 8), None);
+        // Leaving the dungeon re-arms; a setting of 0 still needs someone.
+        let mut a = BossRoomAlert::default();
+        assert!(a.update(Some(&p(5, 20, false, 7)), 3).is_some());
+        assert_eq!(a.update(None, 3), None);
+        assert!(a.update(Some(&p(5, 20, false, 7)), 3).is_some());
+        assert_eq!(BossRoomAlert::default().update(Some(&p(0, 20, false, 7)), 0), None);
+    }
+
     use super::*;
 
     fn dungeon(id: &str, x: f64, collapsed: bool) -> Dungeon {
