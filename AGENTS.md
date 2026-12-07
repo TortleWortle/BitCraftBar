@@ -1244,11 +1244,23 @@ src/net/           Background Tokio runtime ("network" thread):
                    (relay hub over every mirrored region)
   api.rs           HTTP: relay player search + /health (regions),
                    GitHub update check
-  relay.rs         SpacetimeDB relay, one feed per region: XP, stamina,
-                   satiation, crafts, passive crafts, plants, food,
-                   stats, health, position, online, username,
-                   trade offers, market orders to collect, escaped fish,
-                   drops, dungeons, prospecting
+  relay/           SpacetimeDB relay, one feed per region:
+    mod.rs         connection, subscriptions (fixed set + lookups),
+                   RegionData
+    store.rs       row store, JSON value helpers
+    tables.rs      typed rows: every table's columns (the only place
+                   column numbers appear)
+    player.rs      buffs / food, stats, health, position, online, XP,
+                   stamina, satiation, names
+    crafts.rs      crafts (own + helped), passive crafts, claims
+    placeables.rs  owned placeables (crops, sections, drops, escaped
+                   fish)
+    gather.rs      gather target, prize attempts
+    prospecting.rs current search, ping position
+    dungeons.rs    entrances, the room (presence, mobs, boss door,
+                   boss mechanic)
+    combat.rs      DPS meter fights, claim mates
+    market.rs      trade offers, market orders to collect
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -1389,7 +1401,22 @@ relay is down, data is stale and the **Connection** report says so.
 | XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
-### SpacetimeDB relay — `src/net/relay.rs`, hub in `src/net/mod.rs`
+### SpacetimeDB relay — `src/net/relay/`, hub in `src/net/mod.rs`
+
+**Layout** (user request, cleanup: it was one 2,350-line file where
+every table was read by column number in several places): each feature
+file has its part of the fixed set (`queries`), the lookups it needs
+(`Feed::<feature>_lookups`) and the code reading its rows, plus its
+tests; `Feed::stable_queries` / `wanted_lookups` just collect them.
+Rows are read through **typed rows** (`tables.rs`: one struct per table
+with named fields, `Store::all::<T>()` / `by_id::<T>(key)` /
+`by_num::<T>(catalog id)`), so a column number is written once, next to
+what it means. Parsing never fails (missing columns are None), entity
+references stay strings (the store's keys), catalog ids numbers. A new
+table = a struct in `tables.rs`; a new feature = a file with
+`queries` + lookups, added to the two lists in `mod.rs`. Checked when
+split: the same 42 fixed queries, and the old and new code compared on
+the tests' rows (lookups and every output).
 
 BitCraft runs on SpacetimeDB. We use the community read-only mirror
 **https://relay.bitcraftsync.app** (user request; source
@@ -1468,22 +1495,22 @@ game token was rejected: account risk, and the relay has the same data.
   {query_id, rows: {table_rows: <one table update>}}`; `Unsubscribe
   {request_id, query_id}` → `UnsubscribeApplied` (the query's rows as
   deletes); then `TransactionUpdate`s (`deletes` + `inserts` per table).
-  All verified on the relay. The row store (`relay::Store`) is fresh per
+  All verified on the relay. The row store (`relay::store::Store`) is fresh per
   connection and ref-counted (one row can come from several queries).
   Rows are JSON strings: **objects with the columns in schema order** in
   subscribe replies, **arrays** in `TransactionUpdate`s (seen on
-  bitcraftsync). `relay::rows` turns both into column arrays, so the
+  bitcraftsync). `store::rows` turns both into column arrays, so the
   column indices below apply; object order needs serde_json's
   **`preserve_order`** feature (set in `Cargo.toml`). Nested product types
   inside a row stay as they are (e.g. `active_buffs` entries are arrays).
   Sums `[tag, payload]`; timestamps
   `{"__timestamp_micros_since_unix_epoch__": micros}` in objects,
-  `[micros]` in arrays (`relay::date` takes both). Joins (`SELECT a.* FROM a JOIN b ON … WHERE …`)
+  `[micros]` in arrays (`store::date` takes both). Joins (`SELECT a.* FROM a JOIN b ON … WHERE …`)
   work and can repeat a row once per match → the row store is ref-counted.
   `LIMIT`, `LIKE` and HTTP `/sql` aren't available (hence the HTTP API
   for search). Schema (column order/types):
   `GET https://relay.bitcraftsync.app:3014/v1/database/idc-14/schema?version=9`.
-- **Food buffs** (`Feed::food`): `active_buff_state` (pk entity_id) =
+- **Food buffs** (`Feed::buffs`, `Feed::food_descs`): `active_buff_state` (pk entity_id) =
   `[entity_id, [[buff_id, [start], duration, values], …]]`, ~370 entries
   per player; inactive ones have start `[0]`. **start is Unix seconds**,
   duration seconds (food: 900/1800/3600). `buff_desc` is subscribed only for
@@ -1620,7 +1647,7 @@ game token was rejected: account risk, and the relay has the same data.
   first seen). A restart only finds it again from an action in the last
   30 min. `start_time` was ms in every row seen lately (µs in some
   earlier ones; both handled).
-- Tables used (column indices in `relay.rs`): `passive_craft_state`
+- Tables used (columns in `relay/tables.rs`): `passive_craft_state`
   (entity, owner, recipe_id, building_entity_id, timestamp, status
   Queued/Processing/Complete, slot), `crafting_recipe_desc` (name,
   time_requirement = duration, crafted_item_stacks), `item_desc`,

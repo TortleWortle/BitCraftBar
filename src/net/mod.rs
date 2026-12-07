@@ -3,7 +3,7 @@
 //! (several characters are tracked at once; events for one that was
 //! removed are dropped). Everything comes
 //! from the relay (`relay.bitcraftsync.app`): websocket feeds per region
-//! (`relay.rs`) and its HTTP API (`api.rs`: player search, region list).
+//! (`relay/`) and its HTTP API (`api.rs`: player search, region list).
 
 pub mod api;
 pub mod relay;
