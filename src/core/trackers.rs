@@ -1282,6 +1282,7 @@ mod tests {
     #[test]
     fn plant_stages_and_summary() {
         let plant = |name: &str, tier| Plant {
+            id: String::new(),
             name: name.into(),
             tier,
             reported_end: None,
@@ -1296,6 +1297,7 @@ mod tests {
     #[test]
     fn plant_tiers_finishing_together_are_one_notification() {
         let growing = |tier, end| Plant {
+            id: String::new(),
             name: "Growing Basic Embergrain".into(),
             tier,
             reported_end: Some(end),

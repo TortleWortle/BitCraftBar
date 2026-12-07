@@ -503,7 +503,7 @@ User request, after listing the catalog for placeables worth tracking:
 everything that isn't a section is a short-lived **drop**, owned by the
 player (invisible to others) and despawning on a timer
 (`placeable_growth_timer`), so the fixed placeable queries already carry
-them. `src/core/drops.rs` (tested), `Feed::drops`, `NetEvent::Drops`.
+them. `src/core/drops.rs` (tested), `Feed::owned`, `NetEvent::Placeables`.
 
 | Kind (tag) | From | Lasts | Alert |
 |---|---|---|---|
@@ -805,7 +805,8 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   is present in the last room (and percent of people there)"): a line
   under the header, "Boss room 12 / 15 · 80%" (orange) or "Everyone's in
   the boss room (15)" (green), "(not you)" when the player isn't; shown
-  in multi-room dungeons, also before a fight. `Feed::presence`, lookups
+  in multi-room dungeons, also before a fight. `Feed::presence` (part of
+  `Feed::dungeon_room`, computed once per update), lookups
   while in a combat dimension: `dimension_description_state` = [entity_id,
   dimension_network_entity_id, collapse_timestamp, interior_instance_id,
   4 size / position columns, dimension_id (8), dimension_type (9;
@@ -849,7 +850,8 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   in the room with the door to the boss room, once its mobs are all
   dead (Room = Cleared). "Everyone's at the door" / "Ready · 3 missing"
   (green) or "12 missing" (orange), gathered / total on the right, bar
-  = gathered part (`core::types::ExitGathering`, tested). Gathered =
+  = gathered part (`dungeon_run::ExitGathering`, tested; only in dungeons whose
+  `DungeonProfile::boss_door` is set). Gathered =
   online players within 12 small tiles (`EXIT_RADIUS`, a guess) of the
   exit portal, plus those already in the boss room; total = online
   players in the dungeon (same as the final room line). Ready when at
@@ -946,6 +948,16 @@ defenses") gives it the buff **Defenseless** (1887542232: 15s, stat 7
 (armor) -100%). (The "Exposed Weakness" buffs in `buff_desc` are a
 player dagger ability's and the Immortal / Captain cleaves', not this.)
 
+**Where it's set** (`src/core/dungeon_run.rs`): these ids are the
+`BossMechanic` of the `ARAKNIR_DEN` `DungeonProfile`, which also
+switches on the boss room alert and the boss door. Everything the T7
+dungeon does differently is read from its profile (found by the
+dungeon's tier), not from `tier == 7` checks; another dungeon's
+specials would be a new entry in `PROFILES`. The relay looks up every
+profile's mechanic (`dungeon_run::mechanics`), the cast bar shows only
+the mechanic in a dungeon that has one (`DungeonRun::mechanic`), and its
+texts use the mechanic's name, lead-in, buff length and cooldown.
+
 - **Activation**: the nest's `active_buff_state` row (public, lookup
   per nest in the player's room) holds the buff with its start (Unix s);
   seen live in region 17 (room 437). `Feed::buffs` reads the player's
@@ -984,7 +996,7 @@ player dagger ability's and the Immortal / Captain cleaves', not this.)
   awareness tick, unverified). Shown as a **Weakness** row in the DPS
   meter (under Room) and on the **cast bar** while no windup shows
   (`dps_window::weakness_text`, shared). Not seen in a real fight yet.
-- **Cue** (`combat::WeaknessCue`, tested): one sound per window, at the
+- **Cue** (`dungeon_run::WeaknessCue`, tested): one sound per window, at the
   cast when seen, else at the buff's start; the same window is matched
   within 20s (cast landing vs buff start), a buff started > 10s ago
   (entering mid-window, clock skew margin) or expired doesn't sound.
@@ -1096,7 +1108,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
-| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, *Araknir Den (T7)* group, "Boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
+| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; its `DungeonProfile::boss_room_alert`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeon_run::BossRoomAlert`, run by `DungeonRun::update`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, *Araknir Den (T7)* group, "Boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
 animals need care can be switched off per section (main window *Trackers*, the card's speaker).
@@ -1182,14 +1194,22 @@ src/platform.rs    Native bits GPUI lacks: tray DPI scale,
                    Win32)
 src/core/          No GPUI, no I/O (unit-tested):
   combat.rs        DPS meter: fight segment, per-player damage / DPS
-  placeables.rs    Section categories, placeable stage (catalog rules),
-                   PlaceableTracker (ready / needs-care notifications)
+  dungeon_run.rs   Inside a dungeon: DungeonProfile (what's special per
+                   dungeon: T7 boss mechanic, boss room alert, boss
+                   door), presence, room mobs, boss weakness + its cue,
+                   DungeonRun (the model's in-dungeon state + alerts)
+  placeables.rs    Section categories (one INFO row each), Owned (tag →
+                   crop / section / drop / escaped fish), placeable stage
+                   (catalog rules), PlaceableTracker (ready / needs-care
+                   notifications)
   minimap.rs       Minimap overlay: scale calibration, clip to circle
   prospecting.rs   Next prospecting step estimate, search area,
                    movement heading, game coordinates
   drops.rs         Drops (geodes, tree stashes, …) + animal lure expiry
-  dungeons.rs      DungeonTracker (respawn detection) + DungeonFilter
-                   (range / global, hidden tiers)
+  dungeons.rs      Dungeon entrances seen from outside: Dungeon,
+                   DungeonTracker (respawn detection), DungeonFilter
+                   (range / global, hidden tiers), NearbyDungeons (the
+                   model's bundle of the three)
   status.rs        HealthStatus (healthy < warning < alert) + StatusMonitor
   trackers.rs      Experience/Stamina/Satiation/Craft/Plant/PassiveCraft
                    trackers + ActivityCheck
@@ -1578,8 +1598,14 @@ game token was rejected: account risk, and the relay has the same data.
   `placeable_state` (owner, placeable_id) → `placeable_desc` (name, tag,
   tier), and for owned placeable types `placeable_growth_desc` and
   `placeable_interaction_desc` (fixed joins).
-- **Placeables** (`Feed::placeables`, all regions merged,
-  `NetEvent::RelayPlaceables`; see Placeables): owned `placeable_state`
+- **Owned placeables, one pass** (`Feed::owned`, all regions merged,
+  one `NetEvent::Placeables` with crops, placeables, drops and escaped
+  fish): every owned `placeable_state` row is sorted by its tag in one
+  place (`placeables::Owned::from_tag`: escaped fish, drop kind,
+  section, else crop), with the timer ends (`Feed::growth_ends`) and
+  catalog read once. Earlier there were four extractors and four events,
+  and the crops one had to rule the other three out by hand.
+- **Placeables** (see Placeables): owned `placeable_state`
   rows whose tag has a category; stage from `placeable_growth_desc`
   (`outcomes_v_2`, column 5: option of [[probability, placeable_id,
   radius_min, radius_max]]; placeable 0 = despawn) and
@@ -1588,7 +1614,7 @@ game token was rejected: account risk, and the relay has the same data.
   `placeable_growth_timer`. A stage's start is recorded when an entity is
   seen with a new placeable id live (estimate when its timer row is
   missing). Verified live (region 14): every growing stage had a timer
-  row; owners are set. Crops (`Feed::plants`) skip tagged placeables:
+  row; owners are set. Crops skip tagged placeables:
   before, a "Growing Sagi Bird" or "Growing Tropical Coconut Tree" would
   have counted as a growing crop.
 - **Prospecting** (`Feed::prospect`, player region, see Prospecting):
@@ -1620,13 +1646,13 @@ game token was rejected: account risk, and the relay has the same data.
   `stored_coins` was 0 on every sell order). Per region: coins + other
   items summed (`MarketCollect`); the hub sends
   `NetEvent::MarketCollect` (regions ascending) on change.
-- **Escaped fish** (`Feed::escaped_fish`, user request; verified live
+- **Escaped fish** (`Feed::owned`, user request; verified live
   while ocean fishing): an action on a **frenzied** ocean school
   (`extraction_recipe_desc.spawned_placeables`, 0.1–0.26% per action)
   spawns a **placeable owned by the player** (`visible_to_others` false)
   7–9 tiles away, so the existing `placeable_state` / `placeable_desc` /
   `placeable_growth_timer` queries (plants) already carry it; tag
-  `Ocean Fishing Fish` (`ESCAPED_FISH_TAG`; excluded from plants). Its
+  `Ocean Fishing Fish` (`placeables::ESCAPED_FISH_TAG`; excluded from plants). Its
   growth timer is the **despawn time** (30s for the first, 120s after).
   Catching it ("Fish" interaction, `placeable_interaction_desc`
   `on_destroy_outcomes` 50/50) spawns the next one 10–15 tiles away, in
@@ -1642,7 +1668,7 @@ game token was rejected: account risk, and the relay has the same data.
   Placeables; output_item_stacks, column 6) → lookup `item_desc WHERE id
   = …` (only for escaped fish's interactions) (rarity, column 11; enum default,
   common, uncommon, rare, epic, legendary, mythic). The hub merges all
-  regions (`NetEvent::EscapedFish`). Other players' escaped fish are
+  regions (`NetEvent::Placeables`). Other players' escaped fish are
   theirs (seen live: same region, other owners).
 - **Contribution / DPS meter** (`Feed::fights`, see DPS meter): fixed
   `SELECT c2.* FROM contribution_state c2 JOIN contribution_state c ON
@@ -1657,7 +1683,7 @@ game token was rejected: account risk, and the relay has the same data.
   player `player_username_state`. `Feed::health` / `position` read the
   player's row by id since these add other entities' rows. The hub
   merges by enemy, `NetEvent::Fights` on change.
-- **Plant growth** (`Feed::plants`): `placeable_growth_timer` =
+- **Plant growth** (crops in `Feed::owned`): `placeable_growth_timer` =
   [scheduled_id, scheduled_at (sum: 0 Interval, **1 Time** = growth end),
   entity_id (the plant), growth_recipe_id] is public and gives the
   **exact** end per growing plant (verified: timer → `placeable_growth_desc`

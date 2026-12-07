@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use crate::core::placeables::{self, Placeable};
 use crate::core::trackers::{Craft, PlantTracker, Stage};
-use crate::core::types::{Dungeon, PassiveCraft, Plant, Site};
+use crate::core::dungeons::Dungeon;
+use crate::core::types::{PassiveCraft, Plant, Site};
 
 /// Order = display order (most urgent first).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -413,6 +414,7 @@ mod tests {
 
     fn plant(name: &str, tier: i64) -> Plant {
         Plant {
+            id: format!("{name} {tier}"),
             name: name.into(),
             tier,
             reported_end: None,

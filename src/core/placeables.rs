@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::core::drops::{Drop, DropKind};
 use crate::core::trackers::PASSIVE_BATCH_GAP;
+use crate::core::types::{EscapedFish, Plant};
 
 /// A section of the floating window (compact: a column of tier chips;
 /// normal: a badge row). Plants, Crafts and Passive existed first; the
@@ -230,10 +232,8 @@ impl Category {
         self.info().next_verb
     }
 
-    /// Category of a `placeable_desc` tag. Crops ("Farmed Crop") have their
-    /// own tracker; things that spawn and despawn on their own (tree
-    /// stashes and seeds, shells, geodes, trophy and escaped fish, wild
-    /// horses, animal lures) aren't tracked.
+    /// Section of a `placeable_desc` tag (see [`Owned::from_tag`] for
+    /// everything else).
     pub fn from_tag(tag: &str) -> Option<Category> {
         Some(match tag {
             "Rice Farming" => Category::Plants,
@@ -247,6 +247,50 @@ impl Category {
             _ => return None,
         })
     }
+}
+
+/// `placeable_desc` tag of a fish escaped from an ocean fish school.
+pub const ESCAPED_FISH_TAG: &str = "Ocean Fishing Fish";
+
+/// What an owned placeable is, by its `placeable_desc` tag: the one place
+/// tags are sorted out (each kind has its own list and tracker).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owned {
+    /// Trees, animals, traps, rice, … ([`PlaceableTracker`]).
+    Section(Category),
+    /// Geodes, tree stashes, animal lures, … ([`crate::core::drops`]).
+    Drop(DropKind),
+    /// Escaped from an ocean fish school (its own alert).
+    EscapedFish,
+    /// Everything else goes to the crops' tracker
+    /// ([`crate::core::trackers::PlantTracker`]), which keeps the ones
+    /// named like a crop stage. Untracked things that spawn on their own
+    /// (shells, trophy fish, wild horses, …) end up there and are ignored.
+    Crop,
+}
+
+impl Owned {
+    pub fn from_tag(tag: &str) -> Owned {
+        if tag == ESCAPED_FISH_TAG {
+            Owned::EscapedFish
+        } else if let Some(kind) = DropKind::from_tag(tag) {
+            Owned::Drop(kind)
+        } else if let Some(category) = Category::from_tag(tag) {
+            Owned::Section(category)
+        } else {
+            Owned::Crop
+        }
+    }
+}
+
+/// Everything the character owns, by kind: one relay pass over
+/// `placeable_state`, one event.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnedPlaceables {
+    pub plants: Vec<Plant>,
+    pub placeables: Vec<Placeable>,
+    pub drops: Vec<Drop>,
+    pub escaped_fish: Vec<EscapedFish>,
 }
 
 /// Where a placeable is in its cycle.
@@ -523,6 +567,16 @@ mod tests {
 
     fn act(verb: &str, gives_items: bool, turns_into: &[i64]) -> Interaction {
         Interaction { verb: verb.into(), gives_items, turns_into: turns_into.to_vec() }
+    }
+
+    #[test]
+    fn owned_by_tag() {
+        assert_eq!(Owned::from_tag("Ocean Fishing Fish"), Owned::EscapedFish);
+        assert_eq!(Owned::from_tag("Geode"), Owned::Drop(DropKind::GemGeode));
+        assert_eq!(Owned::from_tag("Fishing Trap"), Owned::Section(Category::Fishing));
+        assert_eq!(Owned::from_tag("Rice Farming"), Owned::Section(Category::Plants));
+        assert_eq!(Owned::from_tag("Farmed Crop"), Owned::Crop);
+        assert_eq!(Owned::from_tag(""), Owned::Crop);
     }
 
     #[test]

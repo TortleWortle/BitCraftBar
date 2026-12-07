@@ -15,10 +15,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::core::combat::Fight;
-use crate::core::placeables::Placeable;
+use crate::core::dungeons::Dungeon;
+use crate::core::placeables::OwnedPlaceables;
 use crate::core::prospecting::Prospect;
 use crate::core::types::{
-    CraftInfo, Dungeon, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, PlayerSummary, Position, RawBuff,
+    CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, PlayerSummary, Position, RawBuff,
     TradeOffer,
 };
 use serde_json::Value;
@@ -47,9 +48,10 @@ pub enum NetEvent {
     RelayLoaded,
     RelayCrafts(Vec<CraftInfo>),
     RelayPassiveCrafts(Vec<PassiveCraft>),
-    RelayPlants(Vec<Plant>),
-    /// Placeables other than crops (trees, traps, sifters, …; all regions).
-    RelayPlaceables(Vec<Placeable>),
+    /// Everything the character owns: crops, placeables (trees, traps,
+    /// sifters, …), drops (geodes, tree stashes, animal lures, …) and
+    /// fish escaped from an ocean school (all regions, by id), on change.
+    Placeables(OwnedPlaceables),
     /// The player's started buffs (`active_buff_state`).
     RelayBuffs(Vec<RawBuff>),
     /// Food buff types (`buff_desc`).
@@ -61,12 +63,6 @@ pub enum NetEvent {
     TradeOffers(Vec<TradeOffer>),
     /// Filled market orders to collect, per region (ascending), on change.
     MarketCollect(Vec<MarketCollect>),
-    /// Fish that escaped from an ocean fish school (all regions, by id),
-    /// on change.
-    EscapedFish(Vec<EscapedFish>),
-    /// Drops: geodes, magnetic chunks, tree seeds / stashes, animal lures
-    /// (all regions, by id), on change.
-    Drops(Vec<crate::core::drops::Drop>),
     /// Dungeon entrances (all regions, by id), on change.
     Dungeons(Vec<Dungeon>),
     /// Players sharing a claim with the character (all regions), on
@@ -113,14 +109,9 @@ pub struct RelayPlayer {
     pub health: Option<f64>,
     /// `mobile_entity_state` location (x, z), for "moved recently".
     pub position: Option<Position>,
-    /// In a dungeon room (`combat_dimension_state`): the DPS meter opens.
-    pub in_dungeon: bool,
-    /// Who's in the dungeon's final room (multi-room dungeons).
-    pub presence: Option<crate::core::types::DungeonPresence>,
-    /// Mobs alive in the player's dungeon room.
-    pub room_mobs: Option<crate::core::types::RoomMobs>,
-    /// The T7 boss's weakness window, when it's in the player's room.
-    pub weakness: Option<crate::core::types::BossWeakness>,
+    /// The dungeon room the player is in (`combat_dimension_state`; the
+    /// DPS meter opens): presence, mobs, boss mechanic. None outside.
+    pub dungeon: Option<crate::core::dungeon_run::DungeonRoom>,
     /// The resource last hit (`extract_outcome_state` target).
     pub gather: Option<Gather>,
     /// The current prospecting search, with the next step's estimate.
@@ -282,8 +273,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut sent_player: Latch<Option<RelayPlayer>> = Latch(Some(None));
     let mut sent_crafts: Latch<Vec<CraftInfo>> = Latch::default();
     let mut sent_passive: Latch<Vec<PassiveCraft>> = Latch::default();
-    let mut sent_plants: Latch<Vec<Plant>> = Latch::default();
-    let mut sent_placeables: Latch<Vec<Placeable>> = Latch::default();
+    let mut sent_owned: Latch<OwnedPlaceables> = Latch::default();
     let mut sent_buffs: Latch<Vec<RawBuff>> = Latch::default();
     let mut sent_descs: Latch<HashMap<i64, FoodBuffDesc>> = Latch::default();
     let mut sent_xp: Latch<Vec<(i64, i64)>> = Latch::default();
@@ -291,8 +281,6 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut sent_satiation: Latch<f64> = Latch::default();
     let mut sent_trades: Latch<Vec<TradeOffer>> = Latch::default();
     let mut sent_market: Latch<Vec<MarketCollect>> = Latch::default();
-    let mut sent_fish: Latch<Vec<EscapedFish>> = Latch::default();
-    let mut sent_drops: Latch<Vec<crate::core::drops::Drop>> = Latch::default();
     let mut sent_dungeons: Latch<Vec<Dungeon>> = Latch::default();
     let mut sent_mates: Latch<Vec<String>> = Latch::default();
     let mut sent_fights: Latch<Vec<Fight>> = Latch::default();
@@ -342,18 +330,22 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
             continue;
         }
         if data_changed || !loaded {
-            // Crafting stations and placeables stay in their region.
+            // Crafting stations and placeables stay in their region (escaped
+            // fish and drops: where they spawned).
             if let Some(list) = sent_crafts.changed(merge_by(&data, |d| &d.crafts, |c| c.id.as_str())) {
                 emit(NetEvent::RelayCrafts(list));
             }
             if let Some(list) = sent_passive.changed(merge_by(&data, |d| &d.passive, |c| c.id.as_str())) {
                 emit(NetEvent::RelayPassiveCrafts(list));
             }
-            if let Some(list) = sent_plants.changed(data.values().flat_map(|d| d.plants.clone()).collect()) {
-                emit(NetEvent::RelayPlants(list));
-            }
-            if let Some(list) = sent_placeables.changed(merge_by(&data, |d| &d.placeables, |p| p.id.as_str())) {
-                emit(NetEvent::RelayPlaceables(list));
+            let owned = OwnedPlaceables {
+                plants: merge_by(&data, |d| &d.owned.plants, |p| p.id.as_str()),
+                placeables: merge_by(&data, |d| &d.owned.placeables, |p| p.id.as_str()),
+                drops: merge_by(&data, |d| &d.owned.drops, |d| d.id.as_str()),
+                escaped_fish: merge_by(&data, |d| &d.owned.escaped_fish, |f| f.id.as_str()),
+            };
+            if let Some(owned) = sent_owned.changed(owned) {
+                emit(NetEvent::Placeables(owned));
             }
         }
         // The player's own rows (XP, stamina, buffs, stats, online status)
@@ -372,10 +364,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 stats: d.stats.clone(),
                 health: d.health,
                 position: d.position,
-                in_dungeon: d.in_dungeon.unwrap_or(false),
-                presence: d.presence,
-                room_mobs: d.room_mobs,
-                weakness: d.weakness,
+                dungeon: d.dungeon,
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
             })
@@ -406,14 +395,6 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         market.sort_by_key(|m| m.region);
         if let Some(market) = sent_market.changed(market) {
             emit(NetEvent::MarketCollect(market));
-        }
-        // Escaped fish and drops are placeables: in the region they
-        // spawned in.
-        if let Some(fish) = sent_fish.changed(merge_by(&data, |d| &d.escaped_fish, |f| f.id.as_str())) {
-            emit(NetEvent::EscapedFish(fish));
-        }
-        if let Some(drops) = sent_drops.changed(merge_by(&data, |d| &d.drops, |d| d.id.as_str())) {
-            emit(NetEvent::Drops(drops));
         }
         // Dungeons stay in their region; a player near a region's edge
         // can be close to the next region's.

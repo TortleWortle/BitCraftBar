@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 
 use crate::core::drops::{DropAlert, DropKind, DropTracker};
-use crate::core::dungeons::{self, DungeonFilter, DungeonTracker};
+use crate::core::dungeon_run::{self, DungeonRun};
+use crate::core::dungeons::{self, Dungeon, NearbyDungeons};
 use crate::core::placeables::{self, Category, PlaceableTracker};
 use crate::core::prospecting::{self, Heading, Prospect};
 use crate::core::status::{HealthStatus, StatusMonitor};
@@ -15,7 +16,7 @@ use crate::core::trackers::{
     StaminaTracker,
 };
 use crate::core::types::{
-    Dungeon, EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now,
+    EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now,
 };
 use crate::sound::Sound;
 use crate::net::{Command, NetEvent, RelayPlayer, RelayState};
@@ -99,8 +100,6 @@ pub struct Model {
     located_ping: Option<Prospect>,
     /// Prospecting sound cues ("right spot", "found").
     prospect_cues: prospecting::Cues,
-    weakness_cue: crate::core::combat::WeaknessCue,
-    boss_room_alert: dungeons::BossRoomAlert,
     /// Other players in the T7 boss room that alert (setting; set by
     /// `AppState`).
     pub boss_room_players: u32,
@@ -117,30 +116,19 @@ pub struct Model {
     seen_fish: Option<std::collections::HashSet<String>>,
     /// Geodes, tree stashes, animal lures, … (alerts).
     drops: DropTracker,
-    /// Dungeon entrances (every mirrored region).
-    pub dungeons: DungeonTracker,
-    /// Which dungeons are listed and alert (range, hidden tiers). Set by
-    /// `AppState` from the settings.
-    pub dungeon_filter: DungeonFilter,
-    /// Alert this many seconds before a dungeon respawns (0 = when it
-    /// opens). Set by `AppState` from the settings.
-    pub dungeon_lead: f64,
+    /// Dungeon entrances (every mirrored region), which are wanted (range,
+    /// tiers; set by `AppState` from the settings) and respawn alerts.
+    pub dungeons: NearbyDungeons,
     /// Last position in the overworld (small hex tiles): inside a dungeon
     /// or building the position is the interior's, so the entrance's
     /// surroundings stay "nearby".
     overworld: Option<(f64, f64)>,
     /// Filled market orders to collect, per region (money bag icon).
     pub market: Vec<crate::core::types::MarketCollect>,
-    /// In a dungeon room (relay `combat_dimension_state`): the DPS meter
-    /// window opens.
-    pub in_dungeon: bool,
-    /// Who's in the dungeon's final room (DPS meter window).
-    pub presence: Option<crate::core::types::DungeonPresence>,
-    /// Mobs alive in the current dungeon room (DPS meter window).
-    pub room_mobs: Option<crate::core::types::RoomMobs>,
-    /// The T7 boss's weakness (cast, buff, cooldown) while it's in the
-    /// player's room: the DPS meter's / cast bar's countdown.
-    pub weakness: Option<crate::core::types::BossWeakness>,
+    /// The dungeon room the character is in (relay
+    /// `combat_dimension_state`; the DPS meter window opens): who's where,
+    /// mobs left, the boss mechanic's countdown, and their alerts.
+    pub dungeon: DungeonRun,
     /// Players sharing a claim with the character (DPS meter filter).
     pub claim_mates: std::collections::HashSet<String>,
     /// DPS meter: the fight shown and every player's damage in it.
@@ -195,9 +183,7 @@ impl Model {
             heading: Heading::default(),
             located_ping: None,
             prospect_cues: prospecting::Cues::default(),
-            weakness_cue: Default::default(),
-            boss_room_alert: Default::default(),
-            boss_room_players: dungeons::DEFAULT_BOSS_ROOM_PLAYERS,
+            boss_room_players: dungeon_run::DEFAULT_BOSS_ROOM_PLAYERS,
             prospect_timer: prospecting::Stopwatch::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
@@ -205,17 +191,12 @@ impl Model {
             escaped_fish: Vec::new(),
             seen_fish: None,
             drops: DropTracker::default(),
-            dungeons: DungeonTracker::default(),
-            dungeon_filter: DungeonFilter::new(dungeons::DEFAULT_RANGE, &[]),
-            dungeon_lead: dungeons::DEFAULT_LEAD as f64,
+            dungeons: NearbyDungeons::default(),
             overworld: None,
             market: Vec::new(),
             dps: Default::default(),
             claim_mates: Default::default(),
-            in_dungeon: false,
-            presence: None,
-            room_mobs: None,
-            weakness: None,
+            dungeon: DungeonRun::default(),
             health: None,
             max_health: None,
             sounds: Vec::new(),
@@ -356,23 +337,20 @@ impl Model {
                     self.apply_stats(values);
                 }
                 self.health = player.as_ref().and_then(|p| p.health);
-                self.in_dungeon = player.as_ref().is_some_and(|p| p.in_dungeon && p.signed_in);
-                self.presence = player.as_ref().and_then(|p| p.presence).filter(|_| self.in_dungeon);
+                let room = player.as_ref().filter(|p| p.signed_in).and_then(|p| p.dungeon);
+                let news = self.dungeon.update(room, self.boss_room_players as usize, now);
                 // T7: people heading into the boss room (user request).
-                if let Some((others, total)) = self.boss_room_alert.update(self.presence.as_ref(), self.boss_room_players as usize) {
-                    if !self.is_loading {
-                        let pct = others as f64 / total as f64 * 100.0;
-                        let who = if others == 1 { "1 player is".to_string() } else { format!("{others} players are") };
-                        self.notify("Boss room", format!("{who} in the boss room ({pct:.0}% of {total})"));
-                        self.sounds.push(Sound::BossRoom);
-                    }
+                if let Some((others, total)) = news.boss_room
+                    && !self.is_loading
+                {
+                    let pct = others as f64 / total as f64 * 100.0;
+                    let who = if others == 1 { "1 player is".to_string() } else { format!("{others} players are") };
+                    self.notify("Boss room", format!("{who} in the boss room ({pct:.0}% of {total})"));
+                    self.sounds.push(Sound::BossRoom);
                 }
-                self.room_mobs = player.as_ref().and_then(|p| p.room_mobs).filter(|_| self.in_dungeon);
-                let weakness = player.as_ref().and_then(|p| p.weakness).filter(|_| self.in_dungeon);
-                if self.weakness_cue.update(weakness.as_ref(), now) {
+                if news.weakness {
                     self.sounds.push(Sound::BossWeakness);
                 }
-                self.weakness = weakness;
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 if let Some(p) = self.prospect.as_mut() {
@@ -397,23 +375,23 @@ impl Model {
                     None => {}
                 }
             }
-            NetEvent::RelayPlants(plants) => self.plants.update(&plants, now),
+            NetEvent::Placeables(owned) => {
+                self.plants.update(&owned.plants, now);
+                self.placeables.update(owned.placeables, now);
+                self.handle_escaped_fish(owned.escaped_fish);
+                let alerts = self.drops.update(&owned.drops, now);
+                self.notify_drops(alerts);
+            }
             NetEvent::RelayPassiveCrafts(crafts) => self.passive.update(crafts, now),
-            NetEvent::RelayPlaceables(list) => self.placeables.update(list, now),
             NetEvent::Relay(state) => self.relay_state = state,
             NetEvent::RelayLoaded => self.relay_loaded = true,
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
             NetEvent::MarketCollect(market) => self.market = market,
-            NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
-            NetEvent::Drops(list) => {
-                let alerts = self.drops.update(&list, now);
-                self.notify_drops(alerts);
-            }
             NetEvent::Dungeons(list) => self.handle_dungeons(list),
             NetEvent::ClaimMates(mates) => self.claim_mates = mates.into_iter().collect(),
             NetEvent::Fights(fights) => {
                 // Same enemy type in one dungeon room = one group.
-                let room = self.position.filter(|_| self.in_dungeon).map(|p| p.dimension);
+                let room = self.position.filter(|_| self.dungeon.in_dungeon()).map(|p| p.dimension);
                 self.dps.update(&self.user_id, &fights, room, now);
             }
             NetEvent::RelayBuffs(buffs) => {
@@ -630,7 +608,7 @@ impl Model {
     /// with their distance in tiles (infinite when the position is
     /// unknown: only global lists them then).
     pub fn nearby_dungeons(&self) -> Vec<(Dungeon, f64)> {
-        self.dungeons.nearby(self.overworld, &self.dungeon_filter)
+        self.dungeons.list(self.overworld)
     }
 
     /// A nearby dungeon respawned (user request): notification (+ sound,
@@ -639,16 +617,13 @@ impl Model {
     /// distance when it respawns. With a lead time, dungeons alerted early
     /// (`check_dungeons_due`) don't alert again here.
     fn handle_dungeons(&mut self, list: Vec<Dungeon>) {
-        let respawned = self.dungeons.update(list);
+        let respawned = self.dungeons.update(list, self.overworld);
         if !self.dungeon_alerts_on() {
             return;
         }
-        for d in respawned {
-            let distance = dungeons::distance(&d, self.overworld);
-            if self.dungeon_filter.wants(&d, distance) {
-                let body = format!("{} is open again{}", d.name, away(distance));
-                self.notify_kind("Dungeon respawned", body, NotificationKind::DungeonRespawned(d.id));
-            }
+        for (d, distance) in respawned {
+            let body = format!("{} is open again{}", d.name, away(distance));
+            self.notify_kind("Dungeon respawned", body, NotificationKind::DungeonRespawned(d.id));
         }
         self.check_dungeons_due();
     }
@@ -659,10 +634,9 @@ impl Model {
         if !self.dungeon_alerts_on() {
             return;
         }
-        let (from, filter) = (self.overworld, &self.dungeon_filter);
-        for d in self.dungeons.due(self.now, self.dungeon_lead, |d| filter.wants(d, dungeons::distance(d, from))) {
+        for (d, distance) in self.dungeons.due(self.now, self.overworld) {
             let left = d.respawn_at.map_or(String::new(), |at| duration_string(at - self.now));
-            let body = format!("{} opens in {left}{}", d.name, away(dungeons::distance(&d, from)));
+            let body = format!("{} opens in {left}{}", d.name, away(distance));
             self.notify_kind("Dungeon respawning", body, NotificationKind::DungeonRespawned(d.id));
         }
     }
@@ -670,7 +644,7 @@ impl Model {
     /// Dungeon alerts: off while loading or offline, or when the range is
     /// off (the filter decides the rest).
     fn dungeon_alerts_on(&self) -> bool {
-        !self.is_loading && !self.is_offline && !self.dungeon_filter.is_off()
+        !self.is_loading && !self.is_offline && !self.dungeons.is_off()
     }
 
     /// The resource being gathered died (health 0 or fishing timer 0),

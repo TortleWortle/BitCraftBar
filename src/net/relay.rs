@@ -17,15 +17,16 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
 use crate::core::combat::{Cast, Contribution, Fight, Threat};
-use crate::core::drops::{Drop, DropKind};
-use crate::core::placeables::{self, Category, Interaction, Placeable};
+use crate::core::drops::Drop;
+use crate::core::placeables::{self, Interaction, Owned, OwnedPlaceables, Placeable};
 use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
 use crate::core::placeables::Stage;
 use crate::core::trackers::PassiveCraftTracker;
+use crate::core::dungeon_run::{self, BossMechanic, BossWeakness, DungeonPresence, DungeonProfile, DungeonRoom, EXIT_RADIUS, ExitGathering, RoomMobs};
+use crate::core::dungeons::Dungeon;
 use crate::core::types::{
-    BossWeakness, CraftInfo, Dungeon, DungeonPresence, EXIT_RADIUS, ExitGathering, RoomMobs, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity,
-    OVERWORLD, RawBuff, Site, TradeOffer, now,
+    CraftInfo, EscapedFish, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Plant, Position, Rarity, OVERWORLD, RawBuff, Site, TradeOffer, now,
 };
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -34,8 +35,6 @@ const PORT_BASE: i64 = 3000;
 /// `buff_type_desc` ids: "Food Regen" (every food) and "Food Buffs" (extras).
 const FOOD_REGEN_TYPE: i64 = 1790361536;
 const FOOD_BUFFS_TYPE: i64 = 861783812;
-/// `placeable_desc` tag of the fish that escape from ocean fish schools.
-const ESCAPED_FISH_TAG: &str = "Ocean Fishing Fish";
 
 /// Refused for another reason than "still loading" (e.g. region not mirrored).
 const REFUSED_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -129,13 +128,6 @@ fn int(v: &Value) -> Option<i64> {
 fn tag(v: &Value) -> Option<i64> {
     v.as_array()?.first().and_then(int)
 }
-
-/// `enemy_desc.enemy_type` of the Araknir Nest, the T7 dungeon's (Araknir
-/// Den) boss; its "Defenseless" combat action and the buff it gives
-/// itself (armor -100% for 15s, 30s cooldown).
-const NEST_ENEMY_TYPE: i64 = 40;
-const DEFENSELESS_ACTION: i64 = 1996470085;
-const DEFENSELESS_BUFF: i64 = 1887542232;
 
 /// Timestamp `[micros since epoch]` or
 /// `{"__timestamp_micros_since_unix_epoch__": micros}` → seconds.
@@ -392,7 +384,7 @@ impl Feed {
         // Final room presence: the room's dungeon (network), its rooms,
         // where its collapse triggers are (the final room), and the online
         // players in each room.
-        if let Some(d) = self.position().map(|p| p.dimension).filter(|_| self.in_dungeon() == Some(true)) {
+        if let Some(d) = self.dungeon_room_id() {
             q.insert(format!("SELECT * FROM dimension_description_state WHERE dimension_id = {d}"));
             // Mobs in the room: the enemies there now (their state, to
             // tell them from players, and position) and the room's spawn
@@ -457,11 +449,14 @@ impl Feed {
                 q.insert(format!("SELECT * FROM enemy_desc WHERE enemy_type = {kind}"));
             }
         }
-        // The T7 boss's weakness window: its buffs and queued casts.
-        for nest in self.nests_here() {
-            q.insert(format!("SELECT * FROM active_buff_state WHERE entity_id = {nest}"));
-            q.insert(format!("SELECT * FROM attack_timer WHERE attacker_entity_id = {nest}"));
-            q.insert(format!("SELECT * FROM ability_state WHERE owner_entity_id = {nest}"));
+        // Boss mechanics (the T7 boss's weakness window): the bosses'
+        // buffs, queued casts and cooldowns.
+        if let Some(room) = self.dungeon_room_id() {
+            for boss in dungeon_run::mechanics().flat_map(|m| self.bosses_here(room, m)) {
+                q.insert(format!("SELECT * FROM active_buff_state WHERE entity_id = {boss}"));
+                q.insert(format!("SELECT * FROM attack_timer WHERE attacker_entity_id = {boss}"));
+                q.insert(format!("SELECT * FROM ability_state WHERE owner_entity_id = {boss}"));
+            }
         }
         // Trade partner names.
         for row in self.store.rows("trade_session_state") {
@@ -681,66 +676,32 @@ impl Feed {
             .collect()
     }
 
-    /// `placeable_state` rows of escaped fish (`placeable_desc` tag
-    /// [`ESCAPED_FISH_TAG`]).
-    fn escaped_fish_rows(&self) -> impl Iterator<Item = &Vec<Value>> {
-        self.store.rows("placeable_state").filter(|row| {
-            let desc = row.get(2).and_then(int).and_then(|id| self.store.get("placeable_desc", &id.to_string()));
-            desc.and_then(|d| d.get(2)?.as_str()) == Some(ESCAPED_FISH_TAG)
-        })
+    /// What an owned placeable row is ([`Owned::from_tag`]), with its
+    /// `placeable_desc` = [id, name, tag, tier, description, rarity, …].
+    fn owned_kind(&self, row: &[Value]) -> Option<(Owned, &Vec<Value>)> {
+        let desc = self.store.get("placeable_desc", &row.get(2).and_then(int)?.to_string())?;
+        Some((Owned::from_tag(desc.get(2).and_then(Value::as_str).unwrap_or_default()), desc))
     }
 
-    /// Fish that escaped from an ocean fish school (user request): the
-    /// character's own placeables of tag "Ocean Fishing Fish"
-    /// (`placeable_desc` = [id, name, tag, tier, description, rarity, …]),
-    /// despawn time from `placeable_growth_timer` (like plants). Reward =
-    /// highest rarity among the items its interaction gives
+    /// `placeable_state` rows of escaped fish.
+    fn escaped_fish_rows(&self) -> impl Iterator<Item = &Vec<Value>> {
+        self.store.rows("placeable_state").filter(|row| self.owned_kind(row).is_some_and(|(o, _)| o == Owned::EscapedFish))
+    }
+
+    /// What catching an escaped fish awards (user request): the highest
+    /// rarity among the items its interaction gives
     /// (`placeable_interaction_desc` = [id, verb, placeable_id, …,
     /// output_item_stacks (6) = [[item_id, quantity, …]], …] →
     /// `item_desc` rarity, column 11); "default" (the knowledge item the
-    /// One That Got Away also gives) doesn't count.
-    fn escaped_fish(&self) -> Vec<EscapedFish> {
-        let ends = self.growth_ends();
-        self.escaped_fish_rows()
-            .filter_map(|row| {
-                let id = key(row.first()?);
-                let placeable_id = row.get(2).and_then(int)?;
-                let desc = self.store.get("placeable_desc", &placeable_id.to_string())?;
-                let reward = self
-                    .store
-                    .rows("placeable_interaction_desc")
-                    .filter(|i| i.get(2).and_then(int) == Some(placeable_id))
-                    .flat_map(interaction_outputs)
-                    .filter_map(|item| self.store.get("item_desc", &item.to_string())?.get(11).and_then(tag))
-                    .filter_map(Rarity::from_tag)
-                    .max();
-                let ends_at = ends.get(&id).copied();
-                Some(EscapedFish {
-                    id,
-                    name: desc.get(1).and_then(Value::as_str).unwrap_or("Escaped fish").to_string(),
-                    reward,
-                    ends_at,
-                })
-            })
-            .collect()
-    }
-
-    /// Drops (user request; see [`crate::core::drops`]): the character's
-    /// own placeables whose `placeable_desc` tag is a drop kind (gem
-    /// geode, magnetic rock chunk, tree seed, tree stash, animal lure),
-    /// with the despawn time from `placeable_growth_timer`.
-    fn drops(&self) -> Vec<Drop> {
-        let ends = self.growth_ends();
+    /// One That Got Away also gives) doesn't count. None until looked up.
+    fn fish_reward(&self, placeable_id: i64) -> Option<Rarity> {
         self.store
-            .rows("placeable_state")
-            .filter_map(|row| {
-                let id = key(row.first()?);
-                let desc = self.store.get("placeable_desc", &row.get(2).and_then(int)?.to_string())?;
-                let kind = DropKind::from_tag(desc.get(2)?.as_str()?)?;
-                let ends_at = ends.get(&id).copied();
-                Some(Drop { id, kind, name: desc.get(1)?.as_str()?.to_string(), ends_at })
-            })
-            .collect()
+            .rows("placeable_interaction_desc")
+            .filter(|i| i.get(2).and_then(int) == Some(placeable_id))
+            .flat_map(interaction_outputs)
+            .filter_map(|item| self.store.get("item_desc", &item.to_string())?.get(11).and_then(tag))
+            .filter_map(Rarity::from_tag)
+            .max()
     }
 
     /// Started buffs: `active_buff_state.active_buffs[]` =
@@ -804,6 +765,18 @@ impl Feed {
         Some(d != OVERWORLD && self.store.get("combat_dimension_state", &d.to_string()).is_some())
     }
 
+    /// The dungeon room (dimension) the player is in.
+    fn dungeon_room_id(&self) -> Option<i64> {
+        self.position().map(|p| p.dimension).filter(|_| self.in_dungeon() == Some(true))
+    }
+
+    /// Everything about the dungeon room the player is in; None outside.
+    fn dungeon_room(&self) -> Option<DungeonRoom> {
+        let room = self.dungeon_room_id()?;
+        let mobs = self.room_mobs(room);
+        Some(DungeonRoom { presence: self.presence(room, mobs), mobs, weakness: self.boss_weakness(room) })
+    }
+
     /// `dimension_description_state` = [entity_id,
     /// dimension_network_entity_id, collapse_timestamp,
     /// interior_instance_id, ..., dimension_id (8), dimension_type (9)]: a
@@ -844,11 +817,7 @@ impl Feed {
     /// var_herd_size (0 in dungeons), …] summed (checked live: room 382 of
     /// the Armory, 2 × 5 Skitch + 3 × 3 Jakyl = 19 = the live count; the
     /// boss room 1). Total None while the catalog isn't in.
-    fn room_mobs(&self) -> Option<RoomMobs> {
-        if self.in_dungeon() != Some(true) {
-            return None;
-        }
-        let d = self.position()?.dimension;
+    fn room_mobs(&self, d: i64) -> Option<RoomMobs> {
         let enemies = self.enemy_ids();
         let alive = self
             .store
@@ -866,39 +835,44 @@ impl Feed {
         Some(RoomMobs { alive, total: total.map(|t| t.max(alive)) })
     }
 
-    /// Araknir Nests (the T7 dungeon's boss) in the player's room.
-    fn nests_here(&self) -> Vec<String> {
-        let Some(d) = self.position().map(|p| p.dimension).filter(|_| self.in_dungeon() == Some(true)) else { return vec![] };
+    /// Enemies in `room` that cast `mechanic` (the Araknir Nest, the T7
+    /// dungeon's boss).
+    fn bosses_here(&self, room: i64, mechanic: &BossMechanic) -> Vec<String> {
         self.store
             .rows("enemy_state")
-            .filter(|r| r.get(5).and_then(tag) == Some(NEST_ENEMY_TYPE))
+            .filter(|r| r.get(5).and_then(tag) == Some(mechanic.enemy_type))
             .map(|r| key(&r[0]))
-            .filter(|id| self.store.get("mobile_entity_state", id).and_then(|m| m.get(7).and_then(int)) == Some(d))
+            .filter(|id| self.store.get("mobile_entity_state", id).and_then(|m| m.get(7).and_then(int)) == Some(room))
             .collect()
     }
 
-    /// The nest's weakness window (user request): its `attack_timer` =
-    /// [scheduled_id, scheduled_at (sum, 1 = Time), attacker_entity_id,
-    /// defender_entity_id, combat_action_id, …] row for "Defenseless"
-    /// (inserted at the cast, `scheduled_at` = when it lands, 1s lead-in;
-    /// seen for other attacks: rows arrive the lead-in early) and its
-    /// `active_buff_state` "Defenseless" entry (seen live: start + 15s).
-    fn boss_weakness(&self) -> Option<BossWeakness> {
-        let nests = self.nests_here();
-        if nests.is_empty() {
+    /// The first boss mechanic whose boss is in `room` (user request: the
+    /// T7 boss's weakness window): its `attack_timer` = [scheduled_id,
+    /// scheduled_at (sum, 1 = Time), attacker_entity_id,
+    /// defender_entity_id, combat_action_id, …] row for the cast
+    /// (inserted at the cast, `scheduled_at` = when it lands; seen for
+    /// other attacks: rows arrive the lead-in early) and its
+    /// `active_buff_state` entry for the buff (seen live: start + 15s).
+    fn boss_weakness(&self, room: i64) -> Option<BossWeakness> {
+        dungeon_run::mechanics().find_map(|m| self.mechanic_state(room, m))
+    }
+
+    fn mechanic_state(&self, room: i64, mechanic: &'static BossMechanic) -> Option<BossWeakness> {
+        let bosses = self.bosses_here(room, mechanic);
+        if bosses.is_empty() {
             return None;
         }
         let casting_at = self
             .store
             .rows("attack_timer")
-            .filter(|r| r.get(4).and_then(int) == Some(DEFENSELESS_ACTION) && r.get(2).is_some_and(|a| nests.contains(&key(a))))
+            .filter(|r| r.get(4).and_then(int) == Some(mechanic.action) && r.get(2).is_some_and(|a| bosses.contains(&key(a))))
             .filter_map(|r| r.get(1).and_then(scheduled_time))
             .reduce(f64::max);
-        let active = nests
+        let active = bosses
             .iter()
             .filter_map(|n| self.store.get("active_buff_state", n)?.get(1).and_then(super::parse_buffs))
             .flatten()
-            .filter(|b| b.id == DEFENSELESS_BUFF)
+            .filter(|b| b.id == mechanic.buff)
             .map(|b| (b.start, b.start + b.duration))
             .reduce(|a, b| if b.0 > a.0 { b } else { a });
         // `ability_state` = [entity_id, owner_entity_id, ability (sum,
@@ -908,15 +882,15 @@ impl Feed {
         let ready_at = self
             .store
             .rows("ability_state")
-            .filter(|r| r.get(1).is_some_and(|o| nests.contains(&key(o))))
-            .filter(|r| r.get(2).is_some_and(|a| tag(a) == Some(2) && a.get(1).and_then(int) == Some(DEFENSELESS_ACTION)))
+            .filter(|r| r.get(1).is_some_and(|o| bosses.contains(&key(o))))
+            .filter(|r| r.get(2).is_some_and(|a| tag(a) == Some(2) && a.get(1).and_then(int) == Some(mechanic.action)))
             .filter_map(|r| {
                 let cd = r.get(3)?;
                 let at = field(cd, "timestamp", 0)?.as_f64()? / 1000.0;
                 Some(at + field(cd, "cooldown", 1)?.as_f64()?)
             })
             .reduce(f64::max);
-        Some(BossWeakness { casting_at, active, ready_at })
+        Some(BossWeakness { mechanic, casting_at, active, ready_at })
     }
 
     /// Players sharing a claim with the character, the character included:
@@ -951,11 +925,7 @@ impl Feed {
     /// dimension column 4; all in one room, checked live: the Starseeker
     /// Armory's 174 in its boss room). Players = online players'
     /// `mobile_entity_state` rows in each room. Multi-room dungeons only.
-    fn presence(&self) -> Option<DungeonPresence> {
-        if self.in_dungeon() != Some(true) {
-            return None;
-        }
-        let here = self.position()?.dimension;
+    fn presence(&self, here: i64, mobs: Option<RoomMobs>) -> Option<DungeonPresence> {
         let network = self.network_of(here)?;
         let rooms = self.rooms_of(&network);
         if rooms.len() < 2 {
@@ -963,7 +933,7 @@ impl Feed {
         }
         // The network is the dungeon's `dungeon_state` entity (checked
         // live: the T7 Araknir Den in region 17, rooms 436 / 437).
-        let tier = self.dungeons().into_iter().find(|d| d.id == network).and_then(|d| d.tier);
+        let tier = self.dungeon_tier(&network);
         let final_room = self.final_room(&rooms)?;
         let enemies = self.enemy_ids();
         // (room, x, z) of every online player in the dungeon.
@@ -975,12 +945,12 @@ impl Feed {
             .filter(|(d, _, _)| rooms.contains(d))
             .collect();
         let in_final = players.iter().filter(|(d, _, _)| *d == final_room).count();
-        // T7, in the room with the door to the boss room, all its mobs
-        // dead (user request): who's at the door.
+        // Dungeons with a boss door (T7), in the room with the door to the
+        // boss room, all its mobs dead (user request): who's at the door.
         let exit = self
             .exit_portal(final_room)
-            .filter(|(room, _, _)| *room == here && tier == Some(crate::core::dungeons::BOSS_ROOM_ALERT_TIER))
-            .filter(|_| self.room_mobs().is_some_and(|m| m.alive == 0 && m.total.is_some()))
+            .filter(|(room, _, _)| *room == here && DungeonProfile::of_tier(tier).is_some_and(|p| p.boss_door))
+            .filter(|_| mobs.is_some_and(|m| m.alive == 0 && m.total.is_some()))
             .map(|(room, x, z)| ExitGathering {
                 near: players.iter().filter(|(d, px, pz)| *d == room && (px - x).hypot(pz - z) <= EXIT_RADIUS).count(),
                 in_final,
@@ -1176,6 +1146,14 @@ impl Feed {
     /// have one function (type 999) whose level orders them (1 Giant Skitch
     /// Dungeon … 7 Araknir Den; `interior_instance_desc.tier` is 1 for all).
     /// Skipped until its name and state are in.
+    /// A dungeon's tier: its `building_desc` functions (column 1,
+    /// `[[function_type, level, …]]`) level.
+    fn dungeon_tier(&self, id: &str) -> Option<i64> {
+        let desc_id = self.store.get("building_state", id)?.get(3).and_then(int)?;
+        let desc = self.store.get("building_desc", &desc_id.to_string())?;
+        desc.get(1)?.as_array()?.first()?.as_array()?.get(1).and_then(int).filter(|t| *t > 0)
+    }
+
     fn dungeons(&self) -> Vec<Dungeon> {
         self.store
             .rows("dungeon_state")
@@ -1189,10 +1167,7 @@ impl Feed {
                 let respawn_time = desc_id
                     .and_then(|d| self.store.get("interior_network_desc", &d.to_string()))
                     .and_then(|n| n.get(3).and_then(Value::as_f64));
-                let tier = desc_id
-                    .and_then(|d| self.store.get("building_desc", &d.to_string()))
-                    .and_then(|b| b.get(1)?.as_array()?.first()?.as_array()?.get(1).and_then(int))
-                    .filter(|t| *t > 0);
+                let tier = self.dungeon_tier(&id);
                 let players = self
                     .store
                     .rows("interior_player_count_state")
@@ -1372,63 +1347,22 @@ impl Feed {
             .collect()
     }
 
-    /// Plants: `placeable_state` = [entity_id, owner, placeable_id,
-    /// direction] → `placeable_desc` = [id, name, tag, tier, …]. Growth end:
-    /// `placeable_growth_timer` = [scheduled_id, scheduled_at (sum: 0
-    /// Interval, 1 Time), entity_id, growth_recipe_id]. Catalog duration:
-    /// `placeable_growth_desc` = [id, placeable_id, time [min, max], …].
-    fn plants(&mut self, initial: bool) -> Vec<Plant> {
-        let now = now();
-        let mut growing = HashSet::new();
-        let mut plants = Vec::new();
-        let ends = self.growth_ends();
-        let durations: HashMap<i64, f64> = self
-            .store
-            .rows("placeable_growth_desc")
-            .filter_map(|d| Some((d.get(1).and_then(int)?, d.get(2).and_then(max_time)?)))
-            .collect();
-        let rows: Vec<Vec<Value>> = self.store.rows("placeable_state").cloned().collect();
-        for row in rows {
-            let id = key(&row[0]);
-            let Some(placeable_id) = row.get(2).and_then(int) else { continue };
-            let Some(desc) = self.store.get("placeable_desc", &placeable_id.to_string()) else { continue };
-            let Some(name) = desc.get(1).and_then(Value::as_str).map(str::to_string) else { continue };
-            // Escaped fish and the other tracked placeables (a "Growing
-            // Sagi Bird" isn't a crop) have their own lists.
-            let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
-            if tag == ESCAPED_FISH_TAG || Category::from_tag(tag).is_some() || DropKind::from_tag(tag).is_some() {
-                continue;
-            }
-            let tier = desc.get(3).and_then(int).unwrap_or(0);
-            if name.starts_with("Growing ") {
-                growing.insert(id.clone());
-                if !initial && !self.growing_ids.contains(&id) {
-                    self.growing_since.entry(id.clone()).or_insert(now);
-                }
-            } else {
-                self.growing_since.remove(&id);
-            }
-            plants.push(Plant {
-                name,
-                tier,
-                reported_end: ends.get(&id).copied(),
-                started_growing_at: self.growing_since.get(&id).copied(),
-                growth_duration: durations.get(&placeable_id).copied(),
-            });
-        }
-        self.growing_ids = growing;
-        plants
-    }
-
-    /// Placeables other than crops (trees, animals, traps, lobster traps,
-    /// sifters, …; [`Category::from_tag`]). Stage from the catalog
-    /// ([`placeables::classify`]): `placeable_growth_desc` = [id,
-    /// placeable_id, time [min, max], outcomes, show_time_left,
-    /// outcomes_v_2 (option of [[probability, placeable_id, …]])],
-    /// `placeable_interaction_desc` = [id, verb_phrase, placeable_id, …,
-    /// output_item_stacks (6), …, on_destroy_outcomes (19, like
-    /// outcomes_v_2)]. Timer end: `placeable_growth_timer`, like plants.
-    fn placeables(&mut self, initial: bool) -> Vec<Placeable> {
+    /// Everything the character owns (`placeable_state` = [entity_id,
+    /// owner, placeable_id, direction] → `placeable_desc` = [id, name,
+    /// tag, tier, …]), sorted out by tag ([`Owned::from_tag`]) in one pass:
+    ///
+    /// - Timer end (growth, or despawn for drops and escaped fish):
+    ///   [`Self::growth_ends`].
+    /// - Catalog timer: `placeable_growth_desc` = [id, placeable_id, time
+    ///   [min, max], outcomes, show_time_left, outcomes_v_2 (option of
+    ///   [[probability, placeable_id, …]])], the longest time.
+    /// - Placeables' stage ([`placeables::classify`]): the growth outcomes
+    ///   and `placeable_interaction_desc` = [id, verb_phrase, placeable_id,
+    ///   …, output_item_stacks (6), …, on_destroy_outcomes (19, like
+    ///   outcomes_v_2)].
+    /// - Crops' growth start and placeables' stage start are recorded when
+    ///   seen switching live (not at a connection's first data, `initial`).
+    fn owned(&mut self, initial: bool) -> OwnedPlaceables {
         let now = now();
         let ends = self.growth_ends();
         let mut growth: HashMap<i64, (Vec<i64>, Option<f64>)> = HashMap::new();
@@ -1456,37 +1390,63 @@ impl Feed {
                 turns_into: i.get(19).and_then(outcome_ids).unwrap_or_default(),
             });
         }
-        let mut list = Vec::new();
-        let mut seen = HashMap::new();
+        let mut out = OwnedPlaceables::default();
+        let mut growing = HashSet::new();
+        let mut stage_seen = HashMap::new();
         for row in self.store.rows("placeable_state") {
             let id = key(&row[0]);
             let Some(placeable_id) = row.get(2).and_then(int) else { continue };
-            let Some(desc) = self.store.get("placeable_desc", &placeable_id.to_string()) else { continue };
-            let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
-            let Some(category) = Category::from_tag(tag) else { continue };
-            let name = desc.get(1).and_then(Value::as_str).unwrap_or_default().to_string();
-            // Same stage as before: keep when it was seen starting.
-            let started_at = match self.stage_seen.get(&id) {
-                Some((pid, at)) if *pid == placeable_id => *at,
-                _ => (!initial).then_some(now),
-            };
-            seen.insert(id.clone(), (placeable_id, started_at));
-            let timer = growth.get(&placeable_id);
-            let stage = placeables::classify(timer.map(|g| g.0.as_slice()), interactions.get(&placeable_id).map_or(&[], Vec::as_slice));
-            list.push(Placeable {
-                kind: placeables::kind(category, tag, &name),
-                tier: desc.get(3).and_then(int).filter(|t| *t > 0),
-                category,
-                stage,
-                ends_at: ends.get(&id).copied(),
-                started_at,
-                duration: timer.and_then(|g| g.1),
-                name,
-                id,
-            });
+            let Some((owned, desc)) = self.owned_kind(row) else { continue };
+            let Some(name) = desc.get(1).and_then(Value::as_str).map(str::to_string) else { continue };
+            let tier = desc.get(3).and_then(int);
+            let ends_at = ends.get(&id).copied();
+            match owned {
+                Owned::EscapedFish => out.escaped_fish.push(EscapedFish { reward: self.fish_reward(placeable_id), id, name, ends_at }),
+                Owned::Drop(kind) => out.drops.push(Drop { id, kind, name, ends_at }),
+                Owned::Section(category) => {
+                    // Same stage as before: keep when it was seen starting.
+                    let started_at = match self.stage_seen.get(&id) {
+                        Some((pid, at)) if *pid == placeable_id => *at,
+                        _ => (!initial).then_some(now),
+                    };
+                    stage_seen.insert(id.clone(), (placeable_id, started_at));
+                    let timer = growth.get(&placeable_id);
+                    let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
+                    out.placeables.push(Placeable {
+                        kind: placeables::kind(category, tag, &name),
+                        tier: tier.filter(|t| *t > 0),
+                        category,
+                        stage: placeables::classify(timer.map(|g| g.0.as_slice()), interactions.get(&placeable_id).map_or(&[], Vec::as_slice)),
+                        ends_at,
+                        started_at,
+                        duration: timer.and_then(|g| g.1),
+                        name,
+                        id,
+                    });
+                }
+                Owned::Crop => {
+                    let started_growing_at = if name.starts_with("Growing ") {
+                        growing.insert(id.clone());
+                        let start = self.growing_since.get(&id).copied();
+                        start.or_else(|| (!initial && !self.growing_ids.contains(&id)).then_some(now))
+                    } else {
+                        None
+                    };
+                    out.plants.push(Plant {
+                        tier: tier.unwrap_or(0),
+                        reported_end: ends_at,
+                        started_growing_at,
+                        growth_duration: growth.get(&placeable_id).and_then(|g| g.1),
+                        name,
+                        id,
+                    });
+                }
+            }
         }
-        self.stage_seen = seen;
-        list
+        self.growing_since = out.plants.iter().filter_map(|p| Some((p.id.clone(), p.started_growing_at?))).collect();
+        self.growing_ids = growing;
+        self.stage_seen = stage_seen;
+        out
     }
 }
 
@@ -1530,9 +1490,8 @@ fn item_kind(item: Option<&Vec<Value>>) -> (Option<String>, Option<i64>) {
 pub struct RegionData {
     pub crafts: Vec<CraftInfo>,
     pub passive: Vec<PassiveCraft>,
-    pub plants: Vec<Plant>,
-    /// Placeables other than crops (trees, traps, sifters, …).
-    pub placeables: Vec<Placeable>,
+    /// Crops, trees, traps, drops, escaped fish, … (`placeable_state`).
+    pub owned: OwnedPlaceables,
     /// Player's started buffs (meaningful in the player's region only).
     pub buffs: Vec<RawBuff>,
     pub food_descs: HashMap<i64, FoodBuffDesc>,
@@ -1541,10 +1500,9 @@ pub struct RegionData {
     pub stats: Option<Vec<f64>>,
     pub health: Option<f64>,
     pub position: Option<Position>,
-    pub in_dungeon: Option<bool>,
-    pub presence: Option<DungeonPresence>,
-    pub room_mobs: Option<RoomMobs>,
-    pub weakness: Option<BossWeakness>,
+    /// The dungeon room the player is in (None outside, or not the
+    /// player's region).
+    pub dungeon: Option<DungeonRoom>,
     /// Players sharing a claim with the character (claims in this region).
     pub claim_mates: Vec<String>,
     pub experience: Option<Vec<(i64, i64)>>,
@@ -1556,9 +1514,6 @@ pub struct RegionData {
     pub trades: Vec<TradeOffer>,
     /// Filled orders at this region's markets.
     pub market: Option<MarketCollect>,
-    pub escaped_fish: Vec<EscapedFish>,
-    /// Geodes, tree stashes, animal lures, … (see `core::drops`).
-    pub drops: Vec<Drop>,
     pub dungeons: Vec<Dungeon>,
     /// Enemies with contribution rows (DPS meter).
     pub fights: Vec<Fight>,
@@ -1698,18 +1653,14 @@ async fn session(
                 emit(RegionUpdate::Data(RegionData {
                     crafts: feed.crafts(),
                     passive: feed.passive_crafts(),
-                    plants: feed.plants(first_data),
-                    placeables: feed.placeables(first_data),
+                    owned: feed.owned(first_data),
                     buffs: feed.buffs(),
                     food_descs: feed.food_descs(),
                     signed_in: feed.signed_in(),
                     stats: feed.stats(),
                     health: feed.health(),
                     position: feed.position(),
-                    in_dungeon: feed.in_dungeon(),
-                    presence: feed.presence(),
-                    room_mobs: feed.room_mobs(),
-                    weakness: feed.boss_weakness(),
+                    dungeon: feed.dungeon_room(),
                     claim_mates: feed.claim_mates(),
                     experience: feed.experience(),
                     stamina: feed.stamina(),
@@ -1719,8 +1670,6 @@ async fn session(
                     prospect: feed.prospect(),
                     trades: feed.trade_offers(),
                     market: feed.market(region),
-                    escaped_fish: feed.escaped_fish(),
-                    drops: feed.drops(),
                     dungeons: feed.dungeons(),
                     fights: feed.fights(),
                 }));
@@ -1875,12 +1824,12 @@ mod tests {
             ]),
             update("placeable_growth_timer", &[], &["[1, [1, [1795970773000000]], 800, 9]"]),
         ]);
-        let drops = feed.drops();
+        let drops = feed.owned(true).drops;
         assert_eq!(drops.len(), 2);
-        assert_eq!(drops.iter().find(|d| d.id == "800").map(|d| (d.kind, d.ends_at)), Some((DropKind::GemGeode, Some(1795970773.0))));
-        assert_eq!(drops.iter().find(|d| d.id == "801").map(|d| (d.kind, d.ends_at)), Some((DropKind::AnimalLure, None)));
+        assert_eq!(drops.iter().find(|d| d.id == "800").map(|d| (d.kind, d.ends_at)), Some((crate::core::drops::DropKind::GemGeode, Some(1795970773.0))));
+        assert_eq!(drops.iter().find(|d| d.id == "801").map(|d| (d.kind, d.ends_at)), Some((crate::core::drops::DropKind::AnimalLure, None)));
         // Not plants.
-        assert_eq!(feed.plants(true).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
+        assert_eq!(feed.owned(true).plants.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
     }
 
     #[test]
@@ -1896,11 +1845,11 @@ mod tests {
             update("placeable_growth_timer", &[], &["[3559492, [1, [1795970773781186]], 900, 615398645]"]),
         ]);
         // Only the crop is a plant.
-        assert_eq!(feed.plants(true).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
+        assert_eq!(feed.owned(true).plants.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
         // Reward unknown until the interaction (fixed set) and its items
         // (lookup) are in.
         assert!(feed.stable_queries().iter().any(|q| q.starts_with("SELECT placeable_interaction_desc.*")));
-        assert_eq!(feed.escaped_fish()[0].reward, None);
+        assert_eq!(feed.owned(true).escaped_fish[0].reward, None);
         feed.store.apply(&[update("placeable_interaction_desc", &[], &[
             "[1, \"Fish\", 333807239, [], [], [], [[71, 1, [0, []], [0, 0]], [72, 1, [0, []], [0, 0]]]]",
             // The crop's harvest: its items aren't looked up.
@@ -1914,7 +1863,7 @@ mod tests {
             "[72, \"Knowledge\", \"\", 0, 0, 0, 0, \"\", \"\", -1, \"Knowledge\", [0, {}]]",
         ])]);
         assert_eq!(
-            feed.escaped_fish(),
+            feed.owned(true).escaped_fish,
             vec![EscapedFish {
                 id: "900".into(),
                 name: "Azure Fleeing Fish".into(),
@@ -2051,8 +2000,8 @@ mod tests {
             ]),
             update("placeable_growth_timer", &[], &["[1, [1, [1795970773781186]], 900, 1]"]),
         ]);
-        assert!(feed.plants(true).is_empty());
-        let mut list = feed.placeables(true);
+        assert!(feed.owned(true).plants.is_empty());
+        let mut list = feed.owned(true).placeables;
         list.sort_by(|a, b| a.id.cmp(&b.id));
         let got: Vec<(&str, &str, Option<i64>, &Stage, Option<f64>)> =
             list.iter().map(|p| (p.id.as_str(), p.kind.as_str(), p.tier, &p.stage, p.ends_at)).collect();
@@ -2067,7 +2016,7 @@ mod tests {
             ]
         );
         assert_eq!(list[0].duration, Some(86400.0));
-        assert_eq!(list[4].category, Category::Animals);
+        assert_eq!(list[4].category, placeables::Category::Animals);
         // First data: start unknown. A stage change seen live: start = now.
         assert_eq!(list[3].started_at, None);
         feed.store.apply(&[update("placeable_state", &["[903, 7, 243750549, 0]"], &["[903, 7, 1765393573, 0]"])]);
@@ -2079,7 +2028,7 @@ mod tests {
                 "[14, \"Chop\", 1765393573, [], [], [], [[2061127180, 1, [0, []], [0, 0]]], [], [], [], 1, 0, 0, 2, false, 1, 0, 0, 0, [0, []]]",
             ]),
         ]);
-        let oak = feed.placeables(false).into_iter().find(|p| p.id == "903").unwrap();
+        let oak = feed.owned(false).placeables.into_iter().find(|p| p.id == "903").unwrap();
         assert_eq!((oak.kind.as_str(), &oak.stage), ("Oak", &Stage::Ready("Chop".into())));
         assert!(oak.started_at.is_some());
     }
@@ -2183,8 +2132,8 @@ mod tests {
         assert!(wanted.contains("SELECT * FROM active_buff_state WHERE entity_id = 60"));
         assert!(wanted.contains("SELECT * FROM attack_timer WHERE attacker_entity_id = 60"));
         assert_eq!(
-            feed.boss_weakness(),
-            Some(BossWeakness { casting_at: None, active: Some((1796531819.0, 1796531834.0)), ready_at: None })
+            feed.dungeon_room().and_then(|r| r.weakness),
+            Some(BossWeakness { mechanic: dungeon_run::ARAKNIR_DEN.mechanic.as_ref().unwrap(), casting_at: None, active: Some((1796531819.0, 1796531834.0)), ready_at: None })
         );
         assert!(wanted.contains("SELECT * FROM ability_state WHERE owner_entity_id = 60"));
         // Its cooldown, as seen live (object in subscribe replies, array
@@ -2193,12 +2142,12 @@ mod tests {
             r#"{"entity_id":3,"owner_entity_id":60,"ability":[2,1996470085],"cooldown":{"timestamp":1796531819456,"cooldown":29.0}}"#,
             "[4, 60, [2, 341023858], [1796589119009, 7.65]]",
         ])]);
-        let ready = feed.boss_weakness().and_then(|w| w.ready_at).unwrap();
+        let ready = feed.dungeon_room().and_then(|r| r.weakness).and_then(|w| w.ready_at).unwrap();
         assert!((ready - 1796531848.456).abs() < 1e-3);
         feed.store.apply(&[update("ability_state", &[r#"{"entity_id":3,"owner_entity_id":60,"ability":[2,1996470085],"cooldown":{"timestamp":1796531819456,"cooldown":29.0}}"#], &[
             "[3, 60, [2, 1996470085], [1796531900000, 29.0]]",
         ])]);
-        assert_eq!(feed.boss_weakness().and_then(|w| w.ready_at), Some(1796531929.0));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.weakness).and_then(|w| w.ready_at), Some(1796531929.0));
         // The player's own buffs aren't mixed up with the nest's.
         assert_eq!(feed.buffs().len(), 1);
         // Casting: the timer lands 1s later; other attacks don't count.
@@ -2206,7 +2155,7 @@ mod tests {
             "[1, [1, [1796531900000000]], 60, 60, 1996470085, [2, []], [2, []]]",
             "[2, [1, [1796531901000000]], 60, 7, 341023858, [2, []], [1, []]]",
         ])]);
-        assert_eq!(feed.boss_weakness().and_then(|w| w.casting_at), Some(1796531900.0));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.weakness).and_then(|w| w.casting_at), Some(1796531900.0));
     }
 
     #[test]
@@ -2251,7 +2200,7 @@ mod tests {
         ] {
             assert!(wanted.contains(q), "{q}");
         }
-        assert_eq!(feed.presence(), Some(DungeonPresence { final_room: 385, in_final: 2, total: 4, here: false, tier: None, exit: None }));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.presence), Some(DungeonPresence { final_room: 385, in_final: 2, total: 4, here: false, tier: None, exit: None }));
         // Mobs in room 382: two herds in the catalog (5 + 3), 6 alive; their
         // positions don't count as players.
         let mut moves = Vec::new();
@@ -2275,13 +2224,13 @@ mod tests {
         assert!(wanted.contains("SELECT * FROM interior_spawn_desc WHERE interior_instance_id = 72"));
         assert!(wanted.contains("SELECT * FROM enemy_ai_params_desc WHERE id = 823717894"));
         assert!(!wanted.contains("SELECT * FROM enemy_ai_params_desc WHERE id = 0"));
-        assert_eq!(feed.room_mobs(), Some(RoomMobs { alive: 6, total: None }));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.mobs), Some(RoomMobs { alive: 6, total: None }));
         feed.store.apply(&[update("enemy_ai_params_desc", &[], &[
             "[823717894, [34, {}], [0, {}], 5, 0.0, 0.0, 5, 0.5, 0.0, 0.0, 0.0]",
             "[417676810, [33, {}], [0, {}], 3, 0.0, 0.0, 5, 0.5, 0.0, 0.0, 0.0]",
         ])]);
-        assert_eq!(feed.room_mobs(), Some(RoomMobs { alive: 6, total: Some(8) }));
-        assert_eq!(feed.presence().map(|p| p.total), Some(4));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.mobs), Some(RoomMobs { alive: 6, total: Some(8) }));
+        assert_eq!(feed.dungeon_room().and_then(|r| r.presence).map(|p| p.total), Some(4));
         // Claim mates: everyone in the character's claims.
         feed.store.apply(&[update("claim_member_state", &[], &[
             "[1, 500, 7, \"Me\", true, true, false, false]",

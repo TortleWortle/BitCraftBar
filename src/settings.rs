@@ -98,7 +98,7 @@ fn default_cast_bar() -> bool {
 }
 
 fn default_boss_room_players() -> u32 {
-    crate::core::dungeons::DEFAULT_BOSS_ROOM_PLAYERS
+    crate::core::dungeon_run::DEFAULT_BOSS_ROOM_PLAYERS
 }
 
 fn default_dungeon_range() -> u32 {

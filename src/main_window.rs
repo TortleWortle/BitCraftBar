@@ -1184,7 +1184,7 @@ impl MainWindow {
                 .into_any_element(),
             separator(theme).into_any_element(),
             // T7 dungeon (Araknir Den) only (user request: its own group).
-            group("Araknir Den (T7)")
+            group(crate::core::dungeon_run::ARAKNIR_DEN.title())
                 .child(self.toggle(
                     "snd-boss-weakness",
                     "Alert ~1s before the boss turns defenseless",
@@ -1393,7 +1393,8 @@ fn page_title(text: &'static str) -> gpui::Div {
 }
 
 /// A titled group of settings rows.
-fn group(title: &'static str) -> gpui::Div {
+fn group(title: impl Into<SharedString>) -> gpui::Div {
+    let title: SharedString = title.into();
     div()
         .flex()
         .flex_col()

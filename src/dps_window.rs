@@ -19,7 +19,8 @@ use gpui::{
 };
 
 use crate::core::combat::{Cast, MeterRow, Segment};
-use crate::core::types::{BossWeakness, DEFENSELESS_COOLDOWN, DungeonPresence, ExitGathering, RoomMobs, WeaknessPhase, group_thousands, now};
+use crate::core::dungeon_run::{BossWeakness, DungeonPresence, ExitGathering, RoomMobs, WeaknessPhase};
+use crate::core::types::{group_thousands, now};
 use crate::ui::{AppState, Theme};
 
 const WIDTH: f32 = 260.0;
@@ -52,7 +53,7 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
         let mut to_close = Vec::new();
         for m in &s.characters {
             let open = s.dps_windows.contains_key(&m.user_id);
-            let wanted = s.settings.dps_meter && (open || m.in_dungeon && !s.dps_dismissed.contains(&m.user_id));
+            let wanted = s.settings.dps_meter && (open || m.dungeon.in_dungeon() && !s.dps_dismissed.contains(&m.user_id));
             if wanted && !open {
                 to_open.push(m.user_id.clone());
             } else if !wanted && open {
@@ -64,7 +65,7 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     };
     // Left the dungeon: a closed meter opens again next time.
     state.update(cx, |s, _| {
-        let inside: Vec<String> = s.characters.iter().filter(|m| m.in_dungeon).map(|m| m.user_id.clone()).collect();
+        let inside: Vec<String> = s.characters.iter().filter(|m| m.dungeon.in_dungeon()).map(|m| m.user_id.clone()).collect();
         s.dps_dismissed.retain(|id| inside.contains(id));
     });
     for user_id in to_close {
@@ -319,18 +320,19 @@ impl Render for DpsWindow {
             .child(close);
 
         let mut body = vec![header.into_any_element()];
-        if let Some(p) = m.presence {
-            body.push(presence_line(&p, theme).into_any_element());
+        if let Some(p) = m.dungeon.presence() {
+            body.push(presence_line(p, theme).into_any_element());
         }
-        if let Some(mobs) = m.room_mobs {
-            body.push(mobs_line(&mobs, theme).into_any_element());
+        if let Some(mobs) = m.dungeon.mobs() {
+            body.push(mobs_line(mobs, theme).into_any_element());
         }
-        // T7, room cleared: everyone gathered at the boss room's door?
-        if let Some(g) = m.presence.and_then(|p| p.exit) {
+        // Boss door dungeons (T7), room cleared: everyone gathered at the
+        // boss room's door?
+        if let Some(g) = m.dungeon.presence().and_then(|p| p.exit) {
             body.push(labeled("Boss door", exit_row(&g, theme), theme).into_any_element());
         }
-        // T7 boss: Defenseless countdown (user request).
-        if let Some((text, right, fraction, color, casting)) = m.weakness.and_then(|w| weakness_text(&w, now)) {
+        // Boss mechanic (T7: Defenseless) countdown (user request).
+        if let Some((text, right, fraction, color, casting)) = m.dungeon.weakness().and_then(|w| weakness_text(w, now)) {
             if casting {
                 window.request_animation_frame();
             }
@@ -547,25 +549,24 @@ pub(crate) fn windup_text(c: &Cast, user: &str, now: f64) -> (String, String, f6
     (text, right, fraction)
 }
 
-/// The T7 boss's Defenseless state for its countdown bar (DPS meter and
-/// cast bar): text, time, fill (0–1), bar color, and whether it's being
-/// cast (redraw every frame then). None when nothing is known.
+/// A boss mechanic's state for its countdown bar (DPS meter and cast
+/// bar; T7: Defenseless): text, time, fill (0–1), bar color, and whether
+/// it's being cast (redraw every frame then). None when nothing is known.
 pub(crate) fn weakness_text(w: &BossWeakness, now: f64) -> Option<(String, String, f64, u32, bool)> {
     let secs = |at: f64| format!("{:.0}s", (at - now).max(0.0).ceil());
+    let (name, m) = (w.mechanic.name, w.mechanic);
     Some(match w.phase(now)? {
         WeaknessPhase::Casting(at) => {
             let left = at - now;
             let right = if left > 0.0 { format!("{left:.1}s") } else { "now".into() };
-            ("Defenseless casting".into(), right, 1.0 - left / 1.0, WINDUP_RGB, true)
+            (format!("{name} casting"), right, 1.0 - left / m.lead_in.max(0.1), WINDUP_RGB, true)
         }
         WeaknessPhase::Active(end) => {
-            let duration = w.active.map_or(15.0, |(start, end)| end - start).max(1.0);
-            ("Defenseless".into(), format!("{} left", secs(end)), (end - now) / duration, SELF_RGB, false)
+            let duration = w.active.map_or(m.buff_duration, |(start, end)| end - start).max(1.0);
+            (name.into(), format!("{} left", secs(end)), (end - now) / duration, SELF_RGB, false)
         }
-        WeaknessPhase::Cooldown(at) => {
-            ("Defenseless ready in".into(), secs(at), 1.0 - (at - now) / DEFENSELESS_COOLDOWN, WAITING_RGB, false)
-        }
-        WeaknessPhase::Ready => ("Defenseless ready".into(), "any moment".into(), 1.0, WAITING_RGB, false),
+        WeaknessPhase::Cooldown(at) => (format!("{name} ready in"), secs(at), 1.0 - (at - now) / m.cooldown, WAITING_RGB, false),
+        WeaknessPhase::Ready => (format!("{name} ready"), "any moment".into(), 1.0, WAITING_RGB, false),
     })
 }
 

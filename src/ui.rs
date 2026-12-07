@@ -18,7 +18,8 @@ use crate::core::status::{HealthStatus, food_rgb, stamina_rgb};
 use crate::core::trackers::{Craft, TierSummary};
 use crate::core::dungeons;
 use crate::core::placeables::Category;
-use crate::core::types::{Dungeon, Gather, PlayerSummary};
+use crate::core::dungeons::Dungeon;
+use crate::core::types::{Gather, PlayerSummary};
 use crate::model::{Model, NotificationKind};
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
@@ -261,8 +262,8 @@ impl AppState {
         let now = crate::core::types::now();
         self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
         for m in &mut self.characters {
-            m.dungeon_filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
-            m.dungeon_lead = self.settings.dungeon_alert_lead as f64;
+            m.dungeons.filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
+            m.dungeons.lead = self.settings.dungeon_alert_lead as f64;
             m.boss_room_players = self.settings.boss_room_players;
             for command in m.take_commands() {
                 let _ = self.net.send(command);

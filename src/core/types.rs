@@ -71,6 +71,8 @@ impl PassiveCraft {
 /// One placeable (relay `placeable_state`); only crops matter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plant {
+    /// Entity id.
+    pub id: String,
     pub name: String,
     pub tier: i64,
     /// Growth end (relay `placeable_growth_timer`).
@@ -91,171 +93,6 @@ pub struct Position {
     pub dimension: i64,
 }
 
-/// The T7 dungeon boss (Araknir Nest) lowering its defenses: its
-/// "Defenseless" cast (1s lead-in) and buff (15s, armor -100%).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BossWeakness {
-    /// When the cast lands (`attack_timer.scheduled_at`), while it's
-    /// being cast.
-    pub casting_at: Option<f64>,
-    /// The buff's (start, end), the latest one.
-    pub active: Option<(f64, f64)>,
-    /// When the boss can start casting it again (its `ability_state`
-    /// cooldown: last landing + 29s, so the buff comes ≥ 1s later). Past =
-    /// ready; when it actually casts is up to the game's enemy AI.
-    pub ready_at: Option<f64>,
-}
-
-/// Defenseless's cooldown counted from the cast's landing (30s − 1s
-/// lead-in, as the server stores it), for the countdown bar.
-pub const DEFENSELESS_COOLDOWN: f64 = 29.0;
-
-/// What the weakness countdown shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WeaknessPhase {
-    /// Being cast: lands at this time.
-    Casting(f64),
-    /// The buff is on until this time.
-    Active(f64),
-    /// On cooldown until this time.
-    Cooldown(f64),
-    /// Off cooldown: can come any moment.
-    Ready,
-}
-
-impl BossWeakness {
-    pub fn phase(&self, now: f64) -> Option<WeaknessPhase> {
-        if let Some(at) = self.casting_at.filter(|at| *at > now - 0.5) {
-            return Some(WeaknessPhase::Casting(at));
-        }
-        if let Some((_, end)) = self.active.filter(|(start, end)| *start <= now + 1.0 && *end > now) {
-            return Some(WeaknessPhase::Active(end));
-        }
-        match self.ready_at {
-            Some(at) if at > now => Some(WeaknessPhase::Cooldown(at)),
-            Some(_) => Some(WeaknessPhase::Ready),
-            None => None,
-        }
-    }
-}
-
-/// Online players in the dungeon the player is in, and in its final
-/// (boss) room (user request: is everyone at the boss?).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DungeonPresence {
-    pub final_room: i64,
-    pub in_final: usize,
-    pub total: usize,
-    /// The player is in the final room.
-    pub here: bool,
-    /// The dungeon's tier (`Dungeon::tier`; 7 = Araknir Den).
-    pub tier: Option<i64>,
-    /// T7, once the room before the boss room is cleared: who's gathered
-    /// at its exit (user request).
-    pub exit: Option<ExitGathering>,
-}
-
-/// Players gathered at the door to the boss room (user request, T7: once
-/// the first room is cleared, are all players near its exit? "allow 5
-/// players to be missing when in a group > 80"). Players already in the
-/// boss room count as there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ExitGathering {
-    /// Online players within `EXIT_RADIUS` of the exit portal.
-    pub near: usize,
-    /// Online players already in the boss room.
-    pub in_final: usize,
-    /// Online players in the dungeon.
-    pub total: usize,
-}
-
-/// Small tiles from the exit portal that count as "at the door".
-pub const EXIT_RADIUS: f64 = 12.0;
-
-impl ExitGathering {
-    pub fn gathered(&self) -> usize {
-        (self.near + self.in_final).min(self.total)
-    }
-
-    pub fn missing(&self) -> usize {
-        self.total - self.gathered()
-    }
-
-    /// Players allowed to be missing: 5 in a group of more than 80, else
-    /// none (the user's rule).
-    pub fn allowed_missing(&self) -> usize {
-        if self.total > 80 { 5 } else { 0 }
-    }
-
-    pub fn ready(&self) -> bool {
-        self.total > 0 && self.missing() <= self.allowed_missing()
-    }
-}
-
-impl DungeonPresence {
-    pub fn everyone(&self) -> bool {
-        self.total > 0 && self.in_final >= self.total
-    }
-
-    pub fn percent(&self) -> f64 {
-        if self.total == 0 { 0.0 } else { self.in_final as f64 / self.total as f64 * 100.0 }
-    }
-}
-
-/// Mobs alive in the player's dungeon room, of how many it spawns (user
-/// request).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RoomMobs {
-    pub alive: usize,
-    /// Sum of the room's herds (None while the catalog isn't in).
-    pub total: Option<usize>,
-}
-
-impl RoomMobs {
-    /// How much of the room is cleared, 0–100 (user request: count up to
-    /// 100% cleared rather than down from 100% alive).
-    pub fn percent_cleared(&self) -> Option<f64> {
-        let total = self.total.filter(|t| *t > 0)?;
-        Some(total.saturating_sub(self.alive) as f64 / total as f64 * 100.0)
-    }
-}
-
-#[cfg(test)]
-mod presence_tests {
-    use super::DungeonPresence;
-
-    #[test]
-    fn everyone_and_percent() {
-        let p = DungeonPresence { final_room: 385, in_final: 12, total: 15, here: true, tier: Some(3), exit: None };
-        assert!(!p.everyone());
-        assert_eq!(p.percent(), 80.0);
-        assert!(DungeonPresence { in_final: 15, ..p }.everyone());
-        assert!(!DungeonPresence { in_final: 0, total: 0, ..p }.everyone());
-        let mobs = super::RoomMobs { alive: 7, total: Some(19) };
-        // 12 of 19 killed.
-        assert!((mobs.percent_cleared().unwrap() - 63.16).abs() < 0.01);
-        assert_eq!(super::RoomMobs { alive: 0, total: Some(19) }.percent_cleared(), Some(100.0));
-        assert_eq!(super::RoomMobs { alive: 0, total: None }.percent_cleared(), None);
-    }
-
-    #[test]
-    fn exit_gathering_allows_five_missing_over_80() {
-        use super::ExitGathering;
-        let g = |near, in_final, total| ExitGathering { near, in_final, total };
-        // 80 players: everyone must be there.
-        assert!(!g(79, 0, 80).ready());
-        assert!(g(78, 2, 80).ready());
-        // 81+: 5 may be missing.
-        assert!(g(76, 0, 81).ready());
-        assert!(!g(75, 0, 81).ready());
-        assert_eq!(g(75, 0, 81).missing(), 6);
-        // Small groups: all of them; nobody: not ready.
-        assert!(g(4, 0, 4).ready());
-        assert!(!g(3, 0, 4).ready());
-        assert!(!g(0, 0, 0).ready());
-    }
-}
-
 /// The overworld's dimension id (dungeon entrances and the player outside).
 pub const OVERWORLD: i64 = 1;
 
@@ -263,56 +100,6 @@ impl Position {
     /// Small hex tiles (the unit dungeon locations use), overworld only.
     pub fn overworld_tiles(&self) -> Option<(f64, f64)> {
         (self.dimension == OVERWORLD).then(|| (self.x as f64 / 1000.0, self.z as f64 / 1000.0))
-    }
-}
-
-/// A dungeon entrance (relay `dungeon_state` + `dimension_network_state`;
-/// user request: alert when nearby ones respawn).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Dungeon {
-    /// The entrance building's entity id.
-    pub id: String,
-    /// `building_desc.name`, e.g. "Abandoned Immortal Outpost".
-    pub name: String,
-    /// Entrance location, small hex tiles (overworld).
-    pub x: f64,
-    pub z: f64,
-    /// Closed until it respawns.
-    pub collapsed: bool,
-    /// Cleared (boss beaten), collapses at this time; then `collapsed`.
-    pub collapses_at: Option<f64>,
-    /// When a collapsed dungeon opens again.
-    pub respawn_at: Option<f64>,
-    /// Catalog time from collapse to respawn (`interior_network_desc`).
-    pub respawn_time: Option<f64>,
-    /// Players inside (`interior_player_count_state`).
-    pub players: Option<i64>,
-    /// `building_desc.functions[0].level` (1 Giant Skitch Dungeon, 2
-    /// Abandoned Immortal Outpost, 3 Starseeker Armory, 7 Araknir Den).
-    pub tier: Option<i64>,
-}
-
-impl Dungeon {
-    pub fn is_open(&self) -> bool {
-        !self.collapsed && self.collapses_at.is_none()
-    }
-
-    /// When it's open again: the respawn time once collapsed; while it's
-    /// collapsing, its collapse time + the catalog respawn time.
-    pub fn opens_at(&self) -> Option<f64> {
-        if self.collapsed { self.respawn_at } else { Some(self.collapses_at? + self.respawn_time?) }
-    }
-
-    /// Fraction of the way from collapse to respawn (bars, chips).
-    pub fn respawn_progress(&self, now: f64) -> Option<f64> {
-        let (end, total) = (self.respawn_at.filter(|_| self.collapsed)?, self.respawn_time.filter(|t| *t > 0.0)?);
-        Some((1.0 - (end - now) / total).clamp(0.0, 1.0))
-    }
-
-    /// Straight-line distance in small hex tiles (an approximation on hex
-    /// coordinates; fine for a range filter).
-    pub fn distance(&self, from: (f64, f64)) -> f64 {
-        (self.x - from.0).hypot(self.z - from.1)
     }
 }
 
@@ -415,20 +202,6 @@ pub struct PlayerSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn weakness_phases() {
-        // Landed at 100: buff 100–115, castable again at 129.
-        let w = BossWeakness { casting_at: Some(100.0), active: Some((100.0, 115.0)), ready_at: Some(129.0) };
-        assert_eq!(w.phase(99.5), Some(WeaknessPhase::Casting(100.0)));
-        assert_eq!(w.phase(101.0), Some(WeaknessPhase::Active(115.0)));
-        assert_eq!(w.phase(120.0), Some(WeaknessPhase::Cooldown(129.0)));
-        assert_eq!(w.phase(130.0), Some(WeaknessPhase::Ready));
-        // The next cast wins over the cooldown.
-        let next = BossWeakness { casting_at: Some(131.0), ..w };
-        assert_eq!(next.phase(130.2), Some(WeaknessPhase::Casting(131.0)));
-        assert_eq!(BossWeakness { casting_at: None, active: None, ready_at: None }.phase(0.0), None);
-    }
 
     #[test]
     fn rough_durations() {

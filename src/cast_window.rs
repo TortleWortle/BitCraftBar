@@ -29,7 +29,7 @@ pub type Handle = WindowHandle<CastWindow>;
 /// The character whose fight the bar shows: the first one in a dungeon
 /// room.
 fn shown_character(s: &AppState) -> Option<String> {
-    s.characters.iter().find(|m| m.in_dungeon).map(|m| m.user_id.clone())
+    s.characters.iter().find(|m| m.dungeon.in_dungeon()).map(|m| m.user_id.clone())
 }
 
 /// Open while the setting is on and a character is in a dungeon room;
@@ -126,15 +126,13 @@ impl Render for CastWindow {
         let now = now();
         let user = shown_character(state);
         let segment = user.as_deref().and_then(|u| state.character(u)).and_then(|m| m.dps.segment());
-        // T7 (user request): only the boss's Defenseless matters, so no
-        // other windups (the boss's or the adds').
-        let t7 = user
-            .as_deref()
-            .and_then(|u| state.character(u))
-            .is_some_and(|m| m.weakness.is_some() || m.presence.and_then(|p| p.tier) == Some(crate::core::dungeons::BOSS_ROOM_ALERT_TIER));
-        let cast = segment.filter(|_| !t7).and_then(|s| s.casts().iter().find(|c| c.lands_at > now - WINDUP_HOLD));
-        // T7 boss: the Defenseless countdown while no windup shows.
-        let weakness = user.as_deref().and_then(|u| state.character(u)).and_then(|m| m.weakness).and_then(|w| weakness_text(&w, now));
+        // A dungeon with a boss mechanic (T7, user request: only the
+        // boss's Defenseless matters): just that, no other windups (the
+        // boss's or the adds').
+        let mechanic = user.as_deref().and_then(|u| state.character(u)).and_then(|m| m.dungeon.mechanic());
+        let cast = segment.filter(|_| mechanic.is_none()).and_then(|s| s.casts().iter().find(|c| c.lands_at > now - WINDUP_HOLD));
+        // The mechanic's countdown while no windup shows.
+        let weakness = user.as_deref().and_then(|u| state.character(u)).and_then(|m| m.dungeon.weakness()).and_then(|w| weakness_text(w, now));
         let (left, right, fraction, active, color) = match (cast, user.as_deref(), weakness) {
             (Some(c), Some(u), _) => {
                 // Smooth bar while winding up.
@@ -148,7 +146,7 @@ impl Render for CastWindow {
                 }
                 (text, time, fraction, true, color)
             }
-            _ if t7 => ("Defenseless".into(), String::new(), 0.0, false, WINDUP_RGB),
+            _ if let Some(m) = mechanic => (m.name.into(), String::new(), 0.0, false, WINDUP_RGB),
             _ => (segment.and_then(|s| s.name.clone()).unwrap_or_else(|| "Boss windups".into()), String::new(), 0.0, false, WINDUP_RGB),
         };
         let mut fill = rgb(color);

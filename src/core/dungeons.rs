@@ -4,7 +4,56 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::types::{Dungeon, DungeonPresence};
+
+/// A dungeon entrance (relay `dungeon_state` + `dimension_network_state`;
+/// user request: alert when nearby ones respawn).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dungeon {
+    /// The entrance building's entity id.
+    pub id: String,
+    /// `building_desc.name`, e.g. "Abandoned Immortal Outpost".
+    pub name: String,
+    /// Entrance location, small hex tiles (overworld).
+    pub x: f64,
+    pub z: f64,
+    /// Closed until it respawns.
+    pub collapsed: bool,
+    /// Cleared (boss beaten), collapses at this time; then `collapsed`.
+    pub collapses_at: Option<f64>,
+    /// When a collapsed dungeon opens again.
+    pub respawn_at: Option<f64>,
+    /// Catalog time from collapse to respawn (`interior_network_desc`).
+    pub respawn_time: Option<f64>,
+    /// Players inside (`interior_player_count_state`).
+    pub players: Option<i64>,
+    /// `building_desc.functions[0].level` (1 Giant Skitch Dungeon, 2
+    /// Abandoned Immortal Outpost, 3 Starseeker Armory, 7 Araknir Den).
+    pub tier: Option<i64>,
+}
+
+impl Dungeon {
+    pub fn is_open(&self) -> bool {
+        !self.collapsed && self.collapses_at.is_none()
+    }
+
+    /// When it's open again: the respawn time once collapsed; while it's
+    /// collapsing, its collapse time + the catalog respawn time.
+    pub fn opens_at(&self) -> Option<f64> {
+        if self.collapsed { self.respawn_at } else { Some(self.collapses_at? + self.respawn_time?) }
+    }
+
+    /// Fraction of the way from collapse to respawn (bars, chips).
+    pub fn respawn_progress(&self, now: f64) -> Option<f64> {
+        let (end, total) = (self.respawn_at.filter(|_| self.collapsed)?, self.respawn_time.filter(|t| *t > 0.0)?);
+        Some((1.0 - (end - now) / total).clamp(0.0, 1.0))
+    }
+
+    /// Straight-line distance in small hex tiles (an approximation on hex
+    /// coordinates; fine for a range filter).
+    pub fn distance(&self, from: (f64, f64)) -> f64 {
+        (self.x - from.0).hypot(self.z - from.1)
+    }
+}
 
 /// Default range (settings `dungeon_range`), small hex tiles: around one
 /// dungeon's surroundings plus its nearest neighbors (region 14's
@@ -112,6 +161,60 @@ impl DungeonTracker {
     }
 }
 
+/// Nearby dungeons (user request): every entrance, which ones the
+/// settings want (range, tiers) and their respawn alerts. `filter` and
+/// `lead` are set from the settings by `AppState`.
+pub struct NearbyDungeons {
+    pub tracker: DungeonTracker,
+    pub filter: DungeonFilter,
+    /// Alert this many seconds before a dungeon respawns (0 = when it
+    /// opens).
+    pub lead: f64,
+}
+
+impl Default for NearbyDungeons {
+    fn default() -> Self {
+        Self { tracker: DungeonTracker::default(), filter: DungeonFilter::new(DEFAULT_RANGE, &[]), lead: DEFAULT_LEAD as f64 }
+    }
+}
+
+impl NearbyDungeons {
+    /// The ones the filter wants, nearest first, with their distance from
+    /// `from` (the last overworld position; infinite when unknown).
+    pub fn list(&self, from: Option<(f64, f64)>) -> Vec<(Dungeon, f64)> {
+        self.tracker.nearby(from, &self.filter)
+    }
+
+    /// New list: the wanted ones that respawned since the last one (not
+    /// alerted early), with their distance.
+    pub fn update(&mut self, list: Vec<Dungeon>, from: Option<(f64, f64)>) -> Vec<(Dungeon, f64)> {
+        let respawned = self.tracker.update(list);
+        self.wanted(respawned, from)
+    }
+
+    /// Wanted collapsed ones respawning within the lead time, once per
+    /// collapse (nothing with lead 0: they alert when they open).
+    pub fn due(&mut self, now: f64, from: Option<(f64, f64)>) -> Vec<(Dungeon, f64)> {
+        let filter = &self.filter;
+        let due = self.tracker.due(now, self.lead, |d| filter.wants(d, distance(d, from)));
+        self.wanted(due, from)
+    }
+
+    fn wanted(&self, list: Vec<Dungeon>, from: Option<(f64, f64)>) -> Vec<(Dungeon, f64)> {
+        list.into_iter().map(|d| (distance(&d, from), d)).filter(|(dist, d)| self.filter.wants(d, *dist)).map(|(dist, d)| (d, dist)).collect()
+    }
+
+    /// Range Off: no list, no alerts.
+    pub fn is_off(&self) -> bool {
+        self.filter.is_off()
+    }
+
+    /// Every tier among the known dungeons (tier filter).
+    pub fn tiers(&self) -> Vec<i64> {
+        self.tracker.tiers()
+    }
+}
+
 /// Distance from `from`; infinite when the position is unknown.
 pub fn distance(d: &Dungeon, from: Option<(f64, f64)>) -> f64 {
     from.map_or(f64::INFINITY, |f| d.distance(f))
@@ -122,75 +225,8 @@ pub fn distance_string(tiles: f64) -> Option<String> {
     tiles.is_finite().then(|| format!("{} tiles", crate::core::types::group_thousands(tiles.round() as i64)))
 }
 
-/// The T7 dungeon (Araknir Den), where the boss room alert applies.
-pub const BOSS_ROOM_ALERT_TIER: i64 = 7;
-/// Alert once this many other players are in the boss room (user
-/// request: configurable, "default to 8"; it first was 5% of the
-/// dungeon's players).
-pub const DEFAULT_BOSS_ROOM_PLAYERS: u32 = 8;
-
-/// "People are going into the boss room" (user request, T7 only): fires
-/// when the online players in the final room, the character left out
-/// (going in yourself isn't news), reach `min_players` (setting).
-/// Once until the boss room is empty again (wipe, collapse) or the
-/// character leaves the dungeon. Already past 5% when first seen
-/// (entering the dungeon, app start) alerts too: they're in there.
-#[derive(Debug, Default)]
-pub struct BossRoomAlert {
-    /// The final room alerted for (None: armed).
-    alerted: Option<i64>,
-}
-
-impl BossRoomAlert {
-    /// (others in the boss room, players in the dungeon) when it fires.
-    pub fn update(&mut self, presence: Option<&DungeonPresence>, min_players: usize) -> Option<(usize, usize)> {
-        let Some(p) = presence.filter(|p| p.tier == Some(BOSS_ROOM_ALERT_TIER)) else {
-            self.alerted = None;
-            return None;
-        };
-        let others = p.in_final - usize::from(p.here && p.in_final > 0);
-        if others == 0 || self.alerted.is_some_and(|room| room != p.final_room) {
-            self.alerted = None;
-        }
-        if self.alerted.is_none() && others > 0 && others >= min_players {
-            self.alerted = Some(p.final_room);
-            return Some((others, p.total));
-        }
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn boss_room_alert_at_player_count() {
-        use super::{BossRoomAlert, DungeonPresence};
-        let p = |in_final, total, here, tier| DungeonPresence { final_room: 437, in_final, total, here, tier: Some(tier), exit: None };
-        let mut a = BossRoomAlert::default();
-        // Alert at 8 others: 0 and 7 aren't enough.
-        assert_eq!(a.update(Some(&p(0, 40, false, 7)), 8), None);
-        assert_eq!(a.update(Some(&p(7, 40, false, 7)), 8), None);
-        // 8: alert, once.
-        assert_eq!(a.update(Some(&p(8, 40, false, 7)), 8), Some((8, 40)));
-        assert_eq!(a.update(Some(&p(12, 40, false, 7)), 8), None);
-        // Room empties (wipe / collapse): armed again.
-        assert_eq!(a.update(Some(&p(0, 40, false, 7)), 8), None);
-        assert_eq!(a.update(Some(&p(9, 40, false, 7)), 8), Some((9, 40)));
-        // The character doesn't count.
-        let mut a = BossRoomAlert::default();
-        assert_eq!(a.update(Some(&p(8, 15, true, 7)), 8), None);
-        assert_eq!(a.update(Some(&p(9, 15, true, 7)), 8), Some((8, 15)));
-        // Other tiers: never.
-        let mut a = BossRoomAlert::default();
-        assert_eq!(a.update(Some(&p(10, 20, false, 3)), 8), None);
-        // Leaving the dungeon re-arms; a setting of 0 still needs someone.
-        let mut a = BossRoomAlert::default();
-        assert!(a.update(Some(&p(5, 20, false, 7)), 3).is_some());
-        assert_eq!(a.update(None, 3), None);
-        assert!(a.update(Some(&p(5, 20, false, 7)), 3).is_some());
-        assert_eq!(BossRoomAlert::default().update(Some(&p(0, 20, false, 7)), 0), None);
-    }
-
     use super::*;
 
     fn dungeon(id: &str, x: f64, collapsed: bool) -> Dungeon {
