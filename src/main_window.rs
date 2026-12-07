@@ -9,9 +9,9 @@
 //! Settings button brings it to the front.
 
 use gpui::{
-    App, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, rgb, rgba,
-    size, svg,
+    App, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
+    SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions,
+    div, prelude::*, px, rgb, rgba, size, svg,
 };
 
 use crate::core::drops::DropKind;
@@ -22,7 +22,10 @@ use crate::core::types::Rarity;
 use crate::model::Model;
 use crate::settings::{Settings, SoundSettings};
 use crate::sound::Sound;
-use crate::ui::{AppState, MAX_RESULTS_SHOWN, Theme, UpdateCheck, button, craft_rows, dot, group_thousands, status_color};
+use crate::ui::{
+    AppState, MAX_RESULTS_SHOWN, Theme, UpdateCheck, button, craft_rows, dot, group_thousands,
+    status_color,
+};
 
 const WIDTH: f32 = 680.0;
 const HEIGHT: f32 = 760.0;
@@ -36,14 +39,20 @@ const TRACKER_COLUMNS: usize = 3;
 /// hide, a speaker to mute its notifications), in two groups. "Other"
 /// also switches sifters and surveyors: the design left them out, and
 /// they're "other placeables" too.
-const GENERAL_TRACKERS: &[(&str, &[Category])] = &[("Crafts", &[Category::Crafts]), ("Passive", &[Category::Passive])];
+const GENERAL_TRACKERS: &[(&str, &[Category])] = &[
+    ("Crafts", &[Category::Crafts]),
+    ("Passive", &[Category::Passive]),
+];
 const PROFESSION_TRACKERS: &[(&str, &[Category])] = &[
     ("Plants", &[Category::Plants]),
     ("Trees", &[Category::Trees]),
     ("Fishing", &[Category::Fishing]),
     ("Animals", &[Category::Animals]),
     ("Traps", &[Category::Traps]),
-    ("Other", &[Category::Other, Category::Sifters, Category::Surveyors]),
+    (
+        "Other",
+        &[Category::Other, Category::Sifters, Category::Surveyors],
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,12 +110,13 @@ pub fn show(state: &Entity<AppState>, cx: &mut App) {
 
 pub fn open(state: &Entity<AppState>, cx: &mut App) {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds::centered(
-            None,
-            size(px(WIDTH), px(HEIGHT)),
-            cx,
-        )))),
-        titlebar: Some(TitlebarOptions { title: Some("BitCraft Tracker".into()), ..Default::default() }),
+        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(
+            Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx),
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("BitCraft Tracker".into()),
+            ..Default::default()
+        }),
         focus: true,
         show: true,
         kind: WindowKind::Normal,
@@ -149,7 +159,12 @@ impl MainWindow {
         let focus = cx.focus_handle();
         focus.focus(window);
         let subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify())];
-        Self { state, focus, page: Page::General, _subscriptions: subscriptions }
+        Self {
+            state,
+            focus,
+            page: Page::General,
+            _subscriptions: subscriptions,
+        }
     }
 
     /// Character search: typed via key events (GPUI has no text input).
@@ -228,7 +243,13 @@ impl MainWindow {
             .flex_col()
             .gap_0p5()
             .child(self.toggle(id, label, on, theme, set))
-            .child(div().ml(px(22.0)).text_xs().text_color(theme.secondary).child(note))
+            .child(
+                div()
+                    .ml(px(22.0))
+                    .text_xs()
+                    .text_color(theme.secondary)
+                    .child(note),
+            )
     }
 
     // ---- Sidebar ----
@@ -242,7 +263,9 @@ impl MainWindow {
                 .py(px(5.0))
                 .rounded_md()
                 .cursor_pointer()
-                .when(selected, |d| d.bg(theme.selected).font_weight(FontWeight::SEMIBOLD))
+                .when(selected, |d| {
+                    d.bg(theme.selected).font_weight(FontWeight::SEMIBOLD)
+                })
                 .when(!selected, |d| d.hover(move |s| s.bg(theme.hover)))
                 .child(page.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -269,14 +292,25 @@ impl MainWindow {
                         .items_center()
                         .gap_1p5()
                         .child(dot(status_color(HealthStatus::Healthy), 8.0))
-                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Update available")),
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Update available"),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(div().flex_1().text_xs().text_color(theme.secondary).child(release.tag_name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.secondary)
+                                .child(release.tag_name.clone()),
+                        )
                         .child(
                             small_button("update", "Download", theme)
                                 .on_click(move |_, _, cx: &mut App| cx.open_url(&url)),
@@ -307,7 +341,9 @@ impl MainWindow {
                     .border_t_1()
                     .border_color(theme.border)
                     .children(update)
-                    .when(state.update.is_none(), |d| d.child(self.update_check(state, theme)))
+                    .when(state.update.is_none(), |d| {
+                        d.child(self.update_check(state, theme))
+                    })
                     .child(
                         button("quit", "Quit", theme)
                             .mt_1()
@@ -340,8 +376,12 @@ impl MainWindow {
                 button("check-updates", "Check for updates", theme)
                     .flex()
                     .justify_center()
-                    .when(check == UpdateCheck::Checking, |d| d.text_color(theme.secondary))
-                    .on_click(move |_, _, cx: &mut App| st.update(cx, |s, cx| s.check_for_updates(cx))),
+                    .when(check == UpdateCheck::Checking, |d| {
+                        d.text_color(theme.secondary)
+                    })
+                    .on_click(move |_, _, cx: &mut App| {
+                        st.update(cx, |s, cx| s.check_for_updates(cx))
+                    }),
             )
     }
 
@@ -355,51 +395,87 @@ impl MainWindow {
         const STEPS: usize = 20;
         let volume = prefs.volume;
         let filled = (volume * STEPS as f32).round() as usize;
-        let slider = div().flex().items_center().gap_0p5().children((1..=STEPS).map(|i| {
-            let set_to = i as f32 / STEPS as f32;
-            let (down, moved) = (state.clone(), state.clone());
-            let set = move |state: &Entity<AppState>, cx: &mut App| {
-                state.update(cx, |s, cx| {
-                    if (s.settings.sounds.volume - set_to).abs() > f32::EPSILON {
-                        s.settings.sounds.volume = set_to;
-                        s.settings.save();
-                        cx.notify();
-                    }
-                })
-            };
-            div()
-                .w(px(8.0))
-                .h(px(14.0))
-                .rounded_sm()
-                .bg(if i <= filled { status_color(HealthStatus::Healthy) } else { theme.track })
-                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| set(&down, cx))
-                .on_mouse_move(move |e: &gpui::MouseMoveEvent, _, cx| {
-                    if e.pressed_button == Some(gpui::MouseButton::Left) {
-                        set(&moved, cx);
-                    }
-                })
-        }));
+        let slider = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .children((1..=STEPS).map(|i| {
+                let set_to = i as f32 / STEPS as f32;
+                let (down, moved) = (state.clone(), state.clone());
+                let set = move |state: &Entity<AppState>, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        if (s.settings.sounds.volume - set_to).abs() > f32::EPSILON {
+                            s.settings.sounds.volume = set_to;
+                            s.settings.save();
+                            cx.notify();
+                        }
+                    })
+                };
+                div()
+                    .w(px(8.0))
+                    .h(px(14.0))
+                    .rounded_sm()
+                    .bg(if i <= filled {
+                        status_color(HealthStatus::Healthy)
+                    } else {
+                        theme.track
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| set(&down, cx))
+                    .on_mouse_move(move |e: &gpui::MouseMoveEvent, _, cx| {
+                        if e.pressed_button == Some(gpui::MouseButton::Left) {
+                            set(&moved, cx);
+                        }
+                    })
+            }));
         group("Sounds")
-            .child(self.toggle("snd-craft", "Craft finished", prefs.craft_finished, theme, |s, v| {
-                s.sounds.craft_finished = v
-            }))
-            .child(self.toggle("snd-food", "Out of food", prefs.out_of_food, theme, |s, v| s.sounds.out_of_food = v))
-            .child(self.toggle("snd-idle", "Idle with stamina above 90%", prefs.idle_full, theme, |s, v| {
-                s.sounds.idle_full = v
-            }))
-            .child(self.toggle("snd-depleted", "Resource depleted", prefs.resource_depleted, theme, |s, v| {
-                s.sounds.resource_depleted = v
-            }))
-            .child(self.toggle("snd-trade", "Trade request", prefs.trade_request, theme, |s, v| {
-                s.sounds.trade_request = v
-            }))
+            .child(self.toggle(
+                "snd-craft",
+                "Craft finished",
+                prefs.craft_finished,
+                theme,
+                |s, v| s.sounds.craft_finished = v,
+            ))
+            .child(self.toggle(
+                "snd-food",
+                "Out of food",
+                prefs.out_of_food,
+                theme,
+                |s, v| s.sounds.out_of_food = v,
+            ))
+            .child(self.toggle(
+                "snd-idle",
+                "Idle with stamina above 90%",
+                prefs.idle_full,
+                theme,
+                |s, v| s.sounds.idle_full = v,
+            ))
+            .child(self.toggle(
+                "snd-depleted",
+                "Resource depleted",
+                prefs.resource_depleted,
+                theme,
+                |s, v| s.sounds.resource_depleted = v,
+            ))
+            .child(self.toggle(
+                "snd-trade",
+                "Trade request",
+                prefs.trade_request,
+                theme,
+                |s, v| s.sounds.trade_request = v,
+            ))
             .child(
                 div()
                     .mt_0p5()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(ROW_LABEL_WIDTH)).flex_none().text_color(theme.secondary).child("Volume"))
+                    .child(
+                        div()
+                            .w(px(ROW_LABEL_WIDTH))
+                            .flex_none()
+                            .text_color(theme.secondary)
+                            .child("Volume"),
+                    )
                     .child(slider)
                     .child(
                         div()
@@ -408,8 +484,9 @@ impl MainWindow {
                             .child(format!("{}%", (volume * 100.0).round() as i64)),
                     )
                     .child(
-                        button("snd-test", "Test", theme)
-                            .on_click(move |_, _, _| crate::sound::play(Sound::CraftFinished, volume)),
+                        button("snd-test", "Test", theme).on_click(move |_, _, _| {
+                            crate::sound::play(Sound::CraftFinished, volume)
+                        }),
                     ),
             )
     }
@@ -419,7 +496,12 @@ impl MainWindow {
     /// in it is finished / ready (trees: once mature).
     fn trackers(&self, settings: &Settings, theme: Theme) -> impl IntoElement {
         let subheading = |text: &'static str| {
-            div().mt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.secondary).child(text)
+            div()
+                .mt_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.secondary)
+                .child(text)
         };
         group("Trackers")
             .child(
@@ -444,10 +526,21 @@ impl MainWindow {
         card_grid(trackers.iter().enumerate().map(|(i, &(label, sections))| {
             let shown = sections.iter().any(|&s| settings.shows(s));
             let notifies = sections.iter().any(|&s| settings.notifies(s));
-            let status = format!("{}{}", if shown { "Shown" } else { "Hidden" }, if notifies { "" } else { " · muted" });
-            let description = sections.iter().map(|s| s.description()).collect::<Vec<_>>().join("\n");
-            let mute_tip =
-                if notifies { format!("Mute {label} notifications") } else { format!("Unmute {label} notifications") };
+            let status = format!(
+                "{}{}",
+                if shown { "Shown" } else { "Hidden" },
+                if notifies { "" } else { " · muted" }
+            );
+            let description = sections
+                .iter()
+                .map(|s| s.description())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mute_tip = if notifies {
+                format!("Mute {label} notifications")
+            } else {
+                format!("Unmute {label} notifications")
+            };
             self.toggle_card(
                 ("tracker", "tracker-mute", first_id + i),
                 label,
@@ -456,8 +549,16 @@ impl MainWindow {
                 mute_tip,
                 (shown, notifies),
                 theme,
-                move |s| sections.iter().for_each(|&section| s.set_shown(section, !shown)),
-                move |s| sections.iter().for_each(|&section| s.set_notifies(section, !notifies)),
+                move |s| {
+                    sections
+                        .iter()
+                        .for_each(|&section| s.set_shown(section, !shown))
+                },
+                move |s| {
+                    sections
+                        .iter()
+                        .for_each(|&section| s.set_notifies(section, !notifies))
+                },
             )
             .into_any_element()
         }))
@@ -496,10 +597,20 @@ impl MainWindow {
             .border_1()
             .cursor_pointer()
             .when(on, |d| d.border_color(green).bg(rgba(0x34c7591f)))
-            .when(!on, |d| d.border_color(theme.border).text_color(theme.secondary).hover(move |s| s.bg(theme.hover)))
+            .when(!on, |d| {
+                d.border_color(theme.border)
+                    .text_color(theme.secondary)
+                    .hover(move |s| s.bg(theme.hover))
+            })
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
             .child(div().text_xs().text_color(theme.secondary).child(status))
-            .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip { text: tooltip.clone(), theme }).into())
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::ui::Tooltip {
+                    text: tooltip.clone(),
+                    theme,
+                })
+                .into()
+            })
             .on_click(move |_, _, cx: &mut App| {
                 st_toggle.update(cx, |s, cx| {
                     toggle(&mut s.settings);
@@ -523,11 +634,25 @@ impl MainWindow {
             .hover(move |s| s.bg(theme.selected))
             .child(
                 svg()
-                    .path(if sounding { "icons/speaker.svg" } else { "icons/speaker_muted.svg" })
+                    .path(if sounding {
+                        "icons/speaker.svg"
+                    } else {
+                        "icons/speaker_muted.svg"
+                    })
                     .size(px(15.0))
-                    .text_color(if sounding { theme.text } else { theme.secondary }),
+                    .text_color(if sounding {
+                        theme.text
+                    } else {
+                        theme.secondary
+                    }),
             )
-            .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip { text: mute_tooltip.clone().into(), theme }).into())
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::ui::Tooltip {
+                    text: mute_tooltip.clone().into(),
+                    theme,
+                })
+                .into()
+            })
             .on_click(move |_, _, cx: &mut App| {
                 cx.stop_propagation();
                 st_mute.update(cx, |s, cx| {
@@ -536,13 +661,19 @@ impl MainWindow {
                     cx.notify();
                 })
             });
-        div().flex_1().min_w_0().relative().child(card).child(speaker)
+        div()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .child(card)
+            .child(speaker)
     }
 
     fn general_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
         vec![
             page_title("General").into_any_element(),
-            self.sounds(&state.settings.sounds, theme).into_any_element(),
+            self.sounds(&state.settings.sounds, theme)
+                .into_any_element(),
             separator(theme).into_any_element(),
             self.trackers(&state.settings, theme).into_any_element(),
         ]
@@ -553,10 +684,20 @@ impl MainWindow {
     /// One character: the floating window's content (status line, bars,
     /// section badges) plus total XP and every craft's progress. Header
     /// buttons: mute sounds, floating window, remove.
-    fn card(&self, i: usize, m: &Model, muted: bool, floating: bool, shown: &[Category], theme: Theme) -> impl IntoElement {
+    fn card(
+        &self,
+        i: usize,
+        m: &Model,
+        muted: bool,
+        floating: bool,
+        shown: &[Category],
+        theme: Theme,
+    ) -> impl IntoElement {
         let overall = AppState::display_status(m);
-        let (st_mute, st_float, st_remove) = (self.state.clone(), self.state.clone(), self.state.clone());
-        let (id_mute, id_float, id_remove) = (m.user_id.clone(), m.user_id.clone(), m.user_id.clone());
+        let (st_mute, st_float, st_remove) =
+            (self.state.clone(), self.state.clone(), self.state.clone());
+        let (id_mute, id_float, id_remove) =
+            (m.user_id.clone(), m.user_id.clone(), m.user_id.clone());
         let header = div()
             .flex()
             .items_center()
@@ -572,12 +713,22 @@ impl MainWindow {
                     .child(m.name()),
             )
             .children(crate::floating::market_icon(m, theme))
-            .child(toggle_button(("mute", i), if muted { "Muted" } else { "Mute" }, muted, theme).on_click(
-                move |_, _, cx: &mut App| st_mute.update(cx, |s, cx| s.toggle_muted(&id_mute, cx)),
-            ))
-            .child(toggle_button(("float", i), "Floating", floating, theme).on_click(move |_, _, cx: &mut App| {
-                crate::floating::toggle(&st_float, &id_float, cx)
-            }))
+            .child(
+                toggle_button(
+                    ("mute", i),
+                    if muted { "Muted" } else { "Mute" },
+                    muted,
+                    theme,
+                )
+                .on_click(move |_, _, cx: &mut App| {
+                    st_mute.update(cx, |s, cx| s.toggle_muted(&id_mute, cx))
+                }),
+            )
+            .child(
+                toggle_button(("float", i), "Floating", floating, theme).on_click(
+                    move |_, _, cx: &mut App| crate::floating::toggle(&st_float, &id_float, cx),
+                ),
+            )
             .child(
                 div()
                     .id(("remove", i))
@@ -589,7 +740,11 @@ impl MainWindow {
                     .hover(move |s| s.bg(theme.hover))
                     .child("✕")
                     .tooltip(move |_, cx| {
-                        cx.new(|_| crate::ui::Tooltip { text: "Stop tracking this character".into(), theme }).into()
+                        cx.new(|_| crate::ui::Tooltip {
+                            text: "Stop tracking this character".into(),
+                            theme,
+                        })
+                        .into()
                     })
                     .on_click(move |_, _, cx: &mut App| {
                         crate::floating::close(&st_remove, &id_remove, cx);
@@ -599,7 +754,12 @@ impl MainWindow {
 
         let mut body: Vec<gpui::AnyElement> = vec![header.into_any_element()];
         if m.is_loading {
-            body.push(div().text_color(theme.secondary).child("Loading…").into_any_element());
+            body.push(
+                div()
+                    .text_color(theme.secondary)
+                    .child("Loading…")
+                    .into_any_element(),
+            );
         } else {
             body.push(crate::floating::status_line(m, theme).into_any_element());
             if !m.is_offline {
@@ -610,14 +770,20 @@ impl MainWindow {
                     .flex()
                     .gap_2()
                     .child(
-                        div().w(px(crate::floating::LABEL_WIDTH)).flex_none().text_color(theme.secondary).child("Total XP"),
+                        div()
+                            .w(px(crate::floating::LABEL_WIDTH))
+                            .flex_none()
+                            .text_color(theme.secondary)
+                            .child("Total XP"),
                     )
                     .child(m.experience.total.map_or("–".into(), group_thousands))
                     .into_any_element(),
             );
             let crafts = m.crafts.sorted();
             if !crafts.is_empty() {
-                body.push(craft_rows(&crafts, m.now, m.crafts.active_window, theme).into_any_element());
+                body.push(
+                    craft_rows(&crafts, m.now, m.crafts.active_window, theme).into_any_element(),
+                );
             }
             body.push(crate::floating::summaries(m, shown, theme).into_any_element());
         }
@@ -646,20 +812,25 @@ impl MainWindow {
                 .items_center()
                 .gap_2()
                 .child(page_title("Accounts").flex_1())
-                .child(button("add", "Add character", theme).on_click(cx.listener(|this, _, window, cx| {
-                    this.focus.focus(window);
-                    this.state.update(cx, |s, cx| {
-                        s.picking = true;
-                        s.query.clear();
-                        s.results.clear();
-                        cx.notify();
-                    });
-                })))
+                .child(button("add", "Add character", theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.focus.focus(window);
+                        this.state.update(cx, |s, cx| {
+                            s.picking = true;
+                            s.query.clear();
+                            s.results.clear();
+                            cx.notify();
+                        });
+                    },
+                )))
                 .into_any_element();
         }
 
-        let query: SharedString =
-            if state.query.is_empty() { "Type a username…".into() } else { format!("{}▏", state.query).into() };
+        let query: SharedString = if state.query.is_empty() {
+            "Type a username…".into()
+        } else {
+            format!("{}▏", state.query).into()
+        };
         let hint = if state.query.trim().chars().count() < 2 {
             Some("Type at least 2 characters".to_string())
         } else if let Some(e) = &state.search_error {
@@ -669,7 +840,10 @@ impl MainWindow {
         } else if state.results.is_empty() {
             Some("No players found".into())
         } else if state.results.len() >= crate::net::api::SEARCH_LIMIT {
-            Some(format!("Showing the first {}; type more to narrow it down", crate::net::api::SEARCH_LIMIT))
+            Some(format!(
+                "Showing the first {}; type more to narrow it down",
+                crate::net::api::SEARCH_LIMIT
+            ))
         } else {
             None
         };
@@ -691,15 +865,21 @@ impl MainWindow {
                             .rounded_md()
                             .border_1()
                             .border_color(status_color(HealthStatus::Warning))
-                            .text_color(if state.query.is_empty() { theme.secondary } else { theme.text })
+                            .text_color(if state.query.is_empty() {
+                                theme.secondary
+                            } else {
+                                theme.text
+                            })
                             .child(query),
                     )
-                    .child(button("cancel", "Cancel", theme).on_click(cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |s, cx| {
-                            s.picking = false;
-                            cx.notify();
-                        });
-                    }))),
+                    .child(button("cancel", "Cancel", theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.update(cx, |s, cx| {
+                                s.picking = false;
+                                cx.notify();
+                            });
+                        },
+                    ))),
             )
             .children(hint.map(|h| div().text_xs().text_color(theme.secondary).child(h)))
             .child(
@@ -709,53 +889,83 @@ impl MainWindow {
                     .flex_col()
                     .max_h(px(22.0 * MAX_RESULTS_SHOWN as f32))
                     .overflow_y_scroll()
-                    .children(state.results.iter().cloned().enumerate().map(|(i, player)| {
-                        // Already tracked: bold (picking it does nothing).
-                        let selected = state.character(&player.entity_id).is_some();
-                        let label = format!(
-                            "{}{}",
-                            player.username,
-                            if player.signed_in == Some(true) { "  •" } else { "" }
-                        );
-                        div()
-                            .id(("result", i))
-                            .h(px(22.0))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.hover))
-                            .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let player = player.clone();
-                                this.state.update(cx, |s, cx| s.add_character(player, cx));
-                            }))
-                    })),
+                    .children(
+                        state
+                            .results
+                            .iter()
+                            .cloned()
+                            .enumerate()
+                            .map(|(i, player)| {
+                                // Already tracked: bold (picking it does nothing).
+                                let selected = state.character(&player.entity_id).is_some();
+                                let label = format!(
+                                    "{}{}",
+                                    player.username,
+                                    if player.signed_in == Some(true) {
+                                        "  •"
+                                    } else {
+                                        ""
+                                    }
+                                );
+                                div()
+                                    .id(("result", i))
+                                    .h(px(22.0))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(theme.hover))
+                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let player = player.clone();
+                                        this.state.update(cx, |s, cx| s.add_character(player, cx));
+                                    }))
+                            }),
+                    ),
             )
             .into_any_element()
     }
 
-    fn accounts_page(&self, state: &AppState, theme: Theme, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+    fn accounts_page(
+        &self,
+        state: &AppState,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let shown = state.settings.shown_sections();
         let cards: Vec<gpui::AnyElement> = state
             .characters
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let muted = state.settings.character(&m.user_id).is_some_and(|c| c.muted);
+                let muted = state
+                    .settings
+                    .character(&m.user_id)
+                    .is_some_and(|c| c.muted);
                 let floating = state.floating.contains_key(&m.user_id);
-                self.card(i, m, muted, floating, &shown, theme).into_any_element()
+                self.card(i, m, muted, floating, &shown, theme)
+                    .into_any_element()
             })
             .collect();
         let mut body = vec![self.picker(state, theme, cx).into_any_element()];
         if cards.is_empty() {
             body.push(
-                div().text_color(theme.secondary).child("No characters yet. Add one to start tracking.").into_any_element(),
+                div()
+                    .text_color(theme.secondary)
+                    .child("No characters yet. Add one to start tracking.")
+                    .into_any_element(),
             );
         } else {
-            body.push(div().flex().flex_col().gap_3().children(cards).into_any_element());
+            body.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(cards)
+                    .into_any_element(),
+            );
         }
         body
     }
@@ -767,9 +977,13 @@ impl MainWindow {
         vec![
             page_title("Prospecting").into_any_element(),
             group("Display")
-                .child(self.toggle("prospect-window", "Enabled", settings.prospect_window, theme, |s, v| {
-                    s.prospect_window = v
-                }))
+                .child(self.toggle(
+                    "prospect-window",
+                    "Enabled",
+                    settings.prospect_window,
+                    theme,
+                    |s, v| s.prospect_window = v,
+                ))
                 .child(self.toggle(
                     "prospect-turns",
                     "Navigation-map turns with the character",
@@ -785,9 +999,13 @@ impl MainWindow {
                     theme,
                     |s, v| s.minimap_overlay = v,
                 ))
-                .child(self.toggle("prospect-timer", "Measure step timing", settings.prospect_timer, theme, |s, v| {
-                    s.prospect_timer = v
-                }))
+                .child(self.toggle(
+                    "prospect-timer",
+                    "Measure step timing",
+                    settings.prospect_timer,
+                    theme,
+                    |s, v| s.prospect_timer = v,
+                ))
                 .into_any_element(),
             separator(theme).into_any_element(),
             group("Sounds")
@@ -798,9 +1016,13 @@ impl MainWindow {
                     theme,
                     |s, v| s.sounds.prospect_spot = v,
                 ))
-                .child(self.toggle("snd-prospect-found", "Step found", settings.sounds.prospect_found, theme, |s, v| {
-                    s.sounds.prospect_found = v
-                }))
+                .child(self.toggle(
+                    "snd-prospect-found",
+                    "Step found",
+                    settings.sounds.prospect_found,
+                    theme,
+                    |s, v| s.sounds.prospect_found = v,
+                ))
                 .into_any_element(),
         ]
     }
@@ -811,8 +1033,11 @@ impl MainWindow {
     /// dungeon list and the respawn alerts (Off disables both), which
     /// tiers, and how early the respawn alert comes.
     fn nearby_dungeons(&self, state: &AppState, theme: Theme) -> impl IntoElement {
-        let (range, lead, hidden) =
-            (state.settings.dungeon_range, state.settings.dungeon_alert_lead, &state.settings.dungeon_hidden_tiers);
+        let (range, lead, hidden) = (
+            state.settings.dungeon_range,
+            state.settings.dungeon_alert_lead,
+            &state.settings.dungeon_hidden_tiers,
+        );
         let ranges = dungeons::RANGES.into_iter().enumerate().map(|(i, value)| {
             let state = self.state.clone();
             let label = match value {
@@ -820,14 +1045,20 @@ impl MainWindow {
                 dungeons::GLOBAL => "Global".to_string(),
                 v => group_thousands(v as i64),
             };
-            choice(("range", i), label, value == range, theme)
-                .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_range(value, cx)))
+            choice(("range", i), label, value == range, theme).on_click(
+                move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_range(value, cx)),
+            )
         });
         let leads = dungeons::LEADS.into_iter().enumerate().map(|(i, value)| {
             let state = self.state.clone();
-            let label = if value == 0 { "When it opens".to_string() } else { format!("{value}s before") };
-            choice(("lead", i), label, value == lead, theme)
-                .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.set_dungeon_alert_lead(value, cx)))
+            let label = if value == 0 {
+                "When it opens".to_string()
+            } else {
+                format!("{value}s before")
+            };
+            choice(("lead", i), label, value == lead, theme).on_click(move |_, _, cx: &mut App| {
+                state.update(cx, |s, cx| s.set_dungeon_alert_lead(value, cx))
+            })
         });
         // Tier filter (user request): the tiers seen so far; unchecked =
         // hidden from the lists and alerts.
@@ -845,28 +1076,44 @@ impl MainWindow {
                     .cursor_pointer()
                     .child(checkbox(on, theme))
                     .child(format!("T{tier}"))
-                    .on_click(move |_, _, cx: &mut App| state.update(cx, |s, cx| s.toggle_dungeon_tier(tier, cx)))
+                    .on_click(move |_, _, cx: &mut App| {
+                        state.update(cx, |s, cx| s.toggle_dungeon_tier(tier, cx))
+                    })
             })
             .collect();
-        let row = |label: &'static str, gap: f32, choices: Vec<gpui::Stateful<gpui::Div>>, unit: Option<&'static str>| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().w(px(ROW_LABEL_WIDTH)).flex_none().text_color(theme.secondary).child(label))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(gap))
-                        .children(choices)
-                        .children(unit.map(|u| div().ml_1().text_xs().text_color(theme.secondary).child(u))),
-                )
-        };
-        group("Nearby dungeons")
+        let row =
+            |label: &'static str,
+             gap: f32,
+             choices: Vec<gpui::Stateful<gpui::Div>>,
+             unit: Option<&'static str>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(px(ROW_LABEL_WIDTH))
+                            .flex_none()
+                            .text_color(theme.secondary)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(gap))
+                            .children(choices)
+                            .children(unit.map(|u| {
+                                div().ml_1().text_xs().text_color(theme.secondary).child(u)
+                            })),
+                    )
+            };
+        group("Alert")
             .child(row("Range", 4.0, ranges.collect(), Some("tiles")))
-            .when(!tiers.is_empty(), |d| d.child(row("Tiers", 16.0, tiers, None)))
+            .when(!tiers.is_empty(), |d| {
+                d.child(row("Tiers", 16.0, tiers, None))
+            })
             .child(row("Alert", 4.0, leads.collect(), None))
     }
 
@@ -876,23 +1123,48 @@ impl MainWindow {
         let players = state.settings.boss_room_players;
         let step = |id: usize, label: &'static str, to: u32| {
             let st = self.state.clone();
-            choice(("boss-room", id), label.to_string(), false, theme).on_click(move |_, _, cx: &mut App| {
-                st.update(cx, |s, cx| {
-                    s.settings.boss_room_players = to;
-                    s.settings.save();
-                    cx.notify();
-                })
-            })
+            choice(("boss-room", id), label.to_string(), false, theme).on_click(
+                move |_, _, cx: &mut App| {
+                    st.update(cx, |s, cx| {
+                        s.settings.boss_room_players = to;
+                        s.settings.save();
+                        cx.notify();
+                    })
+                },
+            )
         };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
-            .child("T7 boss room alert when")
+            .child("Boss room alert when")
             .child(step(0, "−", players.saturating_sub(1).max(1)))
-            .child(div().min_w(px(20.0)).flex().justify_center().font_weight(FontWeight::SEMIBOLD).child(players.to_string()))
+            .child(
+                div()
+                    .min_w(px(20.0))
+                    .flex()
+                    .justify_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(players.to_string()),
+            )
             .child(step(1, "+", (players + 1).min(99)))
-            .child(div().text_color(theme.secondary).child("other players are in it"))
+            .child(
+                div()
+                    .text_color(theme.secondary)
+                    .child("other players are in it"),
+            )
+            // Its sound on the same line (user request).
+            .child(
+                self.toggle(
+                    "snd-boss-room",
+                    "Sound",
+                    state.settings.sounds.boss_room,
+                    theme,
+                    |s, v| s.sounds.boss_room = v,
+                )
+                .ml_2(),
+            )
     }
 
     fn dungeons_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
@@ -901,38 +1173,29 @@ impl MainWindow {
             page_title("Dungeons").into_any_element(),
             self.nearby_dungeons(state, theme).into_any_element(),
             separator(theme).into_any_element(),
-            group("Sounds")
+            group("DPS meter")
                 .child(self.toggle(
-                    "snd-dungeon",
-                    "Nearby dungeon respawned",
-                    settings.sounds.dungeon_respawned,
+                    "dps-meter",
+                    "Show the DPS meter in dungeons",
+                    settings.dps_meter,
                     theme,
-                    |s, v| s.sounds.dungeon_respawned = v,
+                    |s, v| s.dps_meter = v,
                 ))
+                .into_any_element(),
+            separator(theme).into_any_element(),
+            // T7 dungeon (Araknir Den) only (user request: its own group).
+            group("Araknir Den (T7)")
                 .child(self.toggle(
                     "snd-boss-weakness",
-                    "T7 boss (Araknir Nest) defenseless, ~1s before when seen coming",
+                    "Alert ~1s before the boss turns defenseless",
                     settings.sounds.boss_weakness,
                     theme,
                     |s, v| s.sounds.boss_weakness = v,
                 ))
-                .child(self.toggle(
-                    "snd-boss-room",
-                    "T7 players went into the boss room (count below)",
-                    settings.sounds.boss_room,
-                    theme,
-                    |s, v| s.sounds.boss_room = v,
-                ))
-                .into_any_element(),
-            separator(theme).into_any_element(),
-            group("DPS meter")
-                .child(self.toggle("dps-meter", "Show the DPS meter in dungeons", settings.dps_meter, theme, |s, v| {
-                    s.dps_meter = v
-                }))
                 .child(self.toggle_with_note(
                     "cast-bar",
                     "Show cast bar",
-                    "Only works for the defenseless phase in the T7 dungeon.",
+                    "Shows when the defenseless ability is ready.",
                     settings.cast_bar,
                     theme,
                     |s, v| s.cast_bar = v,
@@ -960,9 +1223,17 @@ impl MainWindow {
         let cards = kinds.iter().enumerate().map(|(i, &kind)| {
             let on = alerts.enabled(kind);
             let sounding = alerts.sounds(kind);
-            let status = format!("{}{}", if on { "On" } else { "Off" }, if sounding { "" } else { " · muted" });
+            let status = format!(
+                "{}{}",
+                if on { "On" } else { "Off" },
+                if sounding { "" } else { " · muted" }
+            );
             let label = kind.label();
-            let mute_tip = if sounding { format!("Mute the {} sound", label.to_lowercase()) } else { format!("Unmute the {} sound", label.to_lowercase()) };
+            let mute_tip = if sounding {
+                format!("Mute the {} sound", label.to_lowercase())
+            } else {
+                format!("Unmute the {} sound", label.to_lowercase())
+            };
             self.toggle_card(
                 ("drop", "drop-mute", i),
                 label,
@@ -980,12 +1251,9 @@ impl MainWindow {
             page_title(title).into_any_element(),
             group(group_title)
                 .child(div().text_color(theme.secondary).child(note))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.secondary)
-                        .child("Click a card to turn its alert on or off. The speaker mutes its sound."),
-                )
+                .child(div().text_xs().text_color(theme.secondary).child(
+                    "Click a card to turn its alert on or off. The speaker mutes its sound.",
+                ))
                 .child(card_grid(cards))
                 .into_any_element(),
         ]
@@ -998,9 +1266,13 @@ impl MainWindow {
     fn fishing_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
         let alerts = &state.settings.escaped_fish;
         let toggles = Rarity::FISH_REWARDS.into_iter().map(|rarity| {
-            self.toggle(("fish", rarity as usize), rarity.name(), alerts.enabled(Some(rarity)), theme, move |s, v| {
-                s.escaped_fish.set(rarity, v)
-            })
+            self.toggle(
+                ("fish", rarity as usize),
+                rarity.name(),
+                alerts.enabled(Some(rarity)),
+                theme,
+                move |s, v| s.escaped_fish.set(rarity, v),
+            )
         });
         vec![
             page_title("Fishing").into_any_element(),
@@ -1073,7 +1345,16 @@ impl Render for MainWindow {
                             .overflow_y_scroll()
                             // Bottom padding keeps the last row clear of
                             // the version label.
-                            .child(div().flex().flex_col().gap_4().px_5().pt_4().pb_8().children(body)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .px_5()
+                                    .pt_4()
+                                    .pb_8()
+                                    .children(body),
+                            ),
                     )
                     // The app version, bottom right on every page (user
                     // request); outside the scroll view so it stays put.
@@ -1105,12 +1386,19 @@ fn card_grid(cards: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
 
 /// Page heading (15px semibold).
 fn page_title(text: &'static str) -> gpui::Div {
-    div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(text)
+    div()
+        .text_size(px(15.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 /// A titled group of settings rows.
 fn group(title: &'static str) -> gpui::Div {
-    div().flex().flex_col().gap_1p5().child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
 }
 
 fn separator(theme: Theme) -> impl IntoElement {
@@ -1136,7 +1424,12 @@ fn checkbox(on: bool, theme: Theme) -> impl IntoElement {
 }
 
 /// One option of a pick-one row (dungeon range, alert lead time).
-fn choice(id: (&'static str, usize), label: String, on: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
+fn choice(
+    id: (&'static str, usize),
+    label: String,
+    on: bool,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px_2()
@@ -1165,7 +1458,12 @@ fn small_button(id: &'static str, label: &'static str, theme: Theme) -> gpui::St
 }
 
 /// A small header button that shows an on/off state (mute, floating).
-fn toggle_button(id: (&'static str, usize), label: &'static str, on: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
+fn toggle_button(
+    id: (&'static str, usize),
+    label: &'static str,
+    on: bool,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px_1p5()

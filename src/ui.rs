@@ -312,7 +312,9 @@ impl AppState {
                         if self.dungeon_alerts.insert(id.clone(), now).is_some() {
                             continue;
                         }
-                        if prefs.dungeon_respawned && !muted {
+                        // Always with its alert (user request: range Off
+                        // = no alert, no sound).
+                        if !muted {
                             crate::sound::play(Sound::DungeonRespawned, prefs.volume);
                         }
                     }

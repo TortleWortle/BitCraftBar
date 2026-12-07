@@ -252,11 +252,13 @@ character search.
   `DungeonFilter`) and the respawn **alert lead time** (When it opens,
   5s / **10s** (default) / 15s before; `dungeons::LEADS`, saved as
   `dungeon_alert_lead`; user request: "alert 5-10 seconds before the
-  dungeon opens"); *Sounds*: dungeon respawned, T7 boss defenseless, T7
-  boss room (not in the design, kept); *DPS meter*: show the meter, show
-  the cast bar (note: only the defenseless phase in the T7 dungeon, user
-  request), the **T7 boss room alert** player count (not in the design,
-  kept). The DPS meter's acknowledgement note (the user's wording) was
+  dungeon opens"); the respawn alert always plays its **sound**, no
+  checkbox (user request: range Off = no alert and no sound, any range
+  = on); *DPS meter*: show the
+  meter; *Araknir Den (T7)* (user request: everything T7 together): the
+  boss defenseless sound, the cast bar (note: only the defenseless phase
+  in the T7 dungeon, user request), the **boss room alert** player count
+  with its *Sound* checkbox on the same line (user request). The DPS meter's acknowledgement note (the user's wording) was
   dropped in the design. See DPS meter, Notifications.
 - **Mining**, **Forestry**, **Hunting**: drop alerts (see Drops).
 - **Fishing**: the **escaped fish** alert toggles (see Notifications).
@@ -914,7 +916,7 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   "Defenseless" (e.g. in the first room). One window, for the first
   tracked character in a dungeon room; open while one is (`sync`, 1s
   tick), closed otherwise; works without the meter window open. Setting
-  `cast_bar` (main window, under the DPS meter checkbox; default **on**, user request);
+  `cast_bar` (main window, *Dungeons* page, *Araknir Den (T7)* group; default **on**, user request);
   position `cast_bar_origin` (default: top middle of the main display).
   Not seen on screen yet.
 - **When**: setting `dps_meter` (main window *DPS meter*, default
@@ -985,7 +987,7 @@ player dagger ability's and the Immortal / Captain cleaves', not this.)
   within 20s (cast landing vs buff start), a buff started > 10s ago
   (entering mid-window, clock skew margin) or expired doesn't sound.
   Only while in a dungeon room with a nest. Sound setting
-  `boss_weakness` (main window *Dungeons* page *Sounds*, default off), muted per
+  `boss_weakness` (main window *Dungeons* page, *Araknir Den (T7)* group, default off), muted per
   character like the others. No notification, nothing on screen.
 
 ## Status rules
@@ -1092,7 +1094,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
-| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, DPS meter group, "T7 boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
+| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, *Araknir Den (T7)* group, "Boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
 animals need care can be switched off per section (main window *Trackers*, the card's speaker).
@@ -1118,9 +1120,7 @@ cooldown as the notification), and when **idle with stamina above 90%**
 time it becomes true), and when the **gathered resource is depleted**
 (user request; with the "Resource depleted" notification, same rules),
 when **another player starts a trade** (user request; with the
-"Trade request" notification), and when a **nearby dungeon respawns**
-(with its notification, once per dungeon however many characters are
-near it), and two **prospecting** cues (user request, "optionally"; no
+"Trade request" notification), and two **prospecting** cues (user request, "optionally"; no
 notification, see Prospecting): **on the next step's spot** and **step
 found**, the **T7 boss turning defenseless** (user request; see T7
 boss weakness), and **5%+ of the T7 dungeon's players in its boss
@@ -1131,7 +1131,11 @@ which is switched per rarity (see Notifications). Likewise the **drop**
 sound (a bright sparkle: two quick high notes, then higher) and the
 **lure expired** sound (a soft two-note fall), switched per kind with
 their notifications, muted per kind with the card's speaker (see
-Drops).
+Drops). The **nearby dungeon respawned** sound has no checkbox either
+(user request): it plays with every respawn alert (once per dungeon
+however many characters are near it), so the dungeon range setting
+switches it (Off = neither); the old `sounds.dungeon_respawned` key is
+ignored.
 Each is a checkbox (all off by default) and applies to every character;
 a character's **Mute** button (its card) silences just that one
 (`CharacterSettings::muted`, checked in `AppState::flush`). Plus a

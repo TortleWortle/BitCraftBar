@@ -160,7 +160,6 @@ pub struct SoundSettings {
     pub idle_full: bool,
     pub resource_depleted: bool,
     pub trade_request: bool,
-    pub dungeon_respawned: bool,
     /// Prospecting: on the next step's estimated spot (multi-step
     /// searches) / a step uncovered (user request).
     pub prospect_spot: bool,
@@ -183,7 +182,6 @@ impl Default for SoundSettings {
             idle_full: false,
             resource_depleted: false,
             trade_request: false,
-            dungeon_respawned: false,
             prospect_spot: false,
             prospect_found: false,
             boss_weakness: false,
