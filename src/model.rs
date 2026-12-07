@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use crate::core::drops::{DropAlert, DropKind, DropTracker};
 use crate::core::dungeons::{self, DungeonFilter, DungeonTracker};
 use crate::core::placeables::{self, Category, PlaceableTracker};
 use crate::core::prospecting::{self, Heading, Prospect};
@@ -54,6 +55,10 @@ pub enum NotificationKind {
     /// its sound, only when alerts for the rarity it awards are on
     /// (`Settings::escaped_fish`); None = reward not known.
     EscapedFish(Option<Rarity>),
+    /// A drop (geode, tree stash, …) appeared, or an animal lure expired
+    /// (user request): shown, with its sound, when that kind's alert is
+    /// on (`Settings::drops`).
+    Drop(DropKind),
     /// A nearby dungeon respawned (dungeon id): its sound plays with it,
     /// and several characters near the same dungeon show it once.
     DungeonRespawned(String),
@@ -110,6 +115,8 @@ pub struct Model {
     pub escaped_fish: Vec<EscapedFish>,
     /// Escaped fish already seen (alerted, or out at the first list).
     seen_fish: Option<std::collections::HashSet<String>>,
+    /// Geodes, tree stashes, animal lures, … (alerts).
+    drops: DropTracker,
     /// Dungeon entrances (every mirrored region).
     pub dungeons: DungeonTracker,
     /// Which dungeons are listed and alert (range, hidden tiers). Set by
@@ -197,6 +204,7 @@ impl Model {
             seen_trades: None,
             escaped_fish: Vec::new(),
             seen_fish: None,
+            drops: DropTracker::default(),
             dungeons: DungeonTracker::default(),
             dungeon_filter: DungeonFilter::new(dungeons::DEFAULT_RANGE, &[]),
             dungeon_lead: dungeons::DEFAULT_LEAD as f64,
@@ -397,6 +405,10 @@ impl Model {
             NetEvent::TradeOffers(offers) => self.handle_trades(offers),
             NetEvent::MarketCollect(market) => self.market = market,
             NetEvent::EscapedFish(fish) => self.handle_escaped_fish(fish),
+            NetEvent::Drops(list) => {
+                let alerts = self.drops.update(&list, now);
+                self.notify_drops(alerts);
+            }
             NetEvent::Dungeons(list) => self.handle_dungeons(list),
             NetEvent::ClaimMates(mates) => self.claim_mates = mates.into_iter().collect(),
             NetEvent::Fights(fights) => {
@@ -425,6 +437,8 @@ impl Model {
         self.passive.tick(self.now);
         self.plants.tick(self.now);
         self.placeables.tick(self.now);
+        let lures = self.drops.tick(self.now);
+        self.notify_drops(lures);
         self.check_dungeons_due();
         self.collect_notifications();
         self.update_loading();
@@ -598,6 +612,17 @@ impl Model {
             let reward = f.reward.map(|r| format!(" · {}", r.name())).unwrap_or_default();
             let left = f.ends_at.map(|end| format!(" · {} to catch it", duration_string(end - self.now))).unwrap_or_default();
             self.notify_kind("Escaped fish", format!("{}{reward}{left}", f.name), NotificationKind::EscapedFish(f.reward));
+        }
+    }
+
+    /// Drop alerts (user request): filtered per kind in
+    /// `AppState::flush`, which also plays the sound. None while loading.
+    fn notify_drops(&mut self, alerts: Vec<DropAlert>) {
+        if self.is_loading {
+            return;
+        }
+        for a in alerts {
+            self.notify_kind(a.kind.title(), a.body, NotificationKind::Drop(a.kind));
         }
     }
 

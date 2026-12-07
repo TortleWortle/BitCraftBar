@@ -2,7 +2,7 @@
 name = "bitcraft-tracker"
 version = "0.1.4"
 edition = "2024"
-description = "Tray app showing the status of a BitCraft character (data from BitJita). Rust/GPUI port of the macOS BitCraftTrackerBar."
+description = "Tray app showing the status of a BitCraft character. Rust/GPUI port of the macOS BitCraftTrackerBar."
 license = "MIT"
 # Update check: latest GitHub release of this repository (`net::api::latest_release`).
 repository = "https://github.com/TortleWortle/BitCraftBar"

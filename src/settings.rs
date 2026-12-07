@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::drops::DropKind;
 use crate::core::placeables::Category;
 use crate::core::types::Rarity;
 
@@ -19,6 +20,9 @@ pub struct Settings {
     pub sounds: SoundSettings,
     #[serde(default)]
     pub escaped_fish: FishAlerts,
+    /// Drop alerts (geodes, tree stashes, animal lures, …).
+    #[serde(default)]
+    pub drops: DropAlerts,
     /// Nearby dungeons (list + respawn alerts) within this many small hex
     /// tiles; 0 = off.
     #[serde(default = "default_dungeon_range")]
@@ -235,12 +239,60 @@ impl FishAlerts {
     }
 }
 
+/// Drop alerts (notification + sound; user request), per kind. Off by
+/// default: tree stashes and seeds come every few minutes while chopping.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropAlerts {
+    pub gem_geode: bool,
+    pub magnetic_rock: bool,
+    pub tree_seed: bool,
+    pub tree_stash: bool,
+    pub animal_lure: bool,
+    /// Kinds whose alert is silent (`DropKind::key`; user request: a
+    /// speaker per card). A list of what's off, so new kinds have sound.
+    pub muted: Vec<String>,
+}
+
+impl DropAlerts {
+    fn field(&mut self, kind: DropKind) -> &mut bool {
+        match kind {
+            DropKind::GemGeode => &mut self.gem_geode,
+            DropKind::MagneticRock => &mut self.magnetic_rock,
+            DropKind::TreeSeed => &mut self.tree_seed,
+            DropKind::TreeStash => &mut self.tree_stash,
+            DropKind::AnimalLure => &mut self.animal_lure,
+        }
+    }
+
+    pub fn enabled(&self, kind: DropKind) -> bool {
+        *self.clone().field(kind)
+    }
+
+    pub fn set(&mut self, kind: DropKind, on: bool) {
+        *self.field(kind) = on;
+    }
+
+    /// Its alert plays a sound (when the alert is on).
+    pub fn sounds(&self, kind: DropKind) -> bool {
+        !self.muted.iter().any(|k| k == kind.key())
+    }
+
+    pub fn set_sound(&mut self, kind: DropKind, on: bool) {
+        self.muted.retain(|k| k != kind.key());
+        if !on {
+            self.muted.push(kind.key().to_string());
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             characters: vec![CharacterSettings { user_id: DEFAULT_USER_ID.into(), ..Default::default() }],
             sounds: SoundSettings::default(),
             escaped_fish: FishAlerts::default(),
+            drops: DropAlerts::default(),
             dungeon_range: default_dungeon_range(),
             dungeon_alert_lead: default_dungeon_lead(),
             dungeon_hidden_tiers: Vec::new(),
@@ -371,6 +423,22 @@ mod tests {
             assert!(!s.prospect_window && !s.minimap_overlay && !s.prospect_map_turns && !s.prospect_timer);
             assert!(!s.sounds.prospect_spot && !s.sounds.prospect_found);
         }
+    }
+
+    #[test]
+    fn drop_alerts_off_by_default_and_saved() {
+        for s in [Settings::default(), Settings::parse(b"{}").unwrap()] {
+            assert!(!s.drops.enabled(DropKind::GemGeode) && !s.drops.enabled(DropKind::AnimalLure));
+        }
+        let mut s = Settings::default();
+        s.drops.set(DropKind::TreeStash, true);
+        s.drops.set_sound(DropKind::TreeStash, false);
+        let back = Settings::parse(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(back.drops.enabled(DropKind::TreeStash) && !back.drops.enabled(DropKind::TreeSeed));
+        assert!(!back.drops.sounds(DropKind::TreeStash) && back.drops.sounds(DropKind::TreeSeed));
+        // Saved before the speaker existed: sound on.
+        let old = Settings::parse(br#"{"drops":{"gem_geode":true}}"#).unwrap();
+        assert!(old.drops.enabled(DropKind::GemGeode) && old.drops.sounds(DropKind::GemGeode));
     }
 
     #[test]

@@ -64,6 +64,9 @@ pub enum NetEvent {
     /// Fish that escaped from an ocean fish school (all regions, by id),
     /// on change.
     EscapedFish(Vec<EscapedFish>),
+    /// Drops: geodes, magnetic chunks, tree seeds / stashes, animal lures
+    /// (all regions, by id), on change.
+    Drops(Vec<crate::core::drops::Drop>),
     /// Dungeon entrances (all regions, by id), on change.
     Dungeons(Vec<Dungeon>),
     /// Players sharing a claim with the character (all regions), on
@@ -283,6 +286,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut last_trades: Option<Vec<TradeOffer>> = None;
     let mut last_market: Option<Vec<MarketCollect>> = None;
     let mut last_fish: Option<Vec<EscapedFish>> = None;
+    let mut last_drops: Option<Vec<crate::core::drops::Drop>> = None;
     let mut last_dungeons: Option<Vec<Dungeon>> = None;
     let mut last_fights: Option<Vec<Fight>> = None;
     let mut last_mates: Option<Vec<String>> = None;
@@ -407,6 +411,14 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         if last_fish.as_ref() != Some(&fish) {
             emit(NetEvent::EscapedFish(fish.clone()));
             last_fish = Some(fish);
+        }
+        // Drops are placeables too.
+        let mut drops: Vec<crate::core::drops::Drop> = data.values().flat_map(|d| d.drops.clone()).collect();
+        drops.sort_by(|a, b| a.id.cmp(&b.id));
+        drops.dedup_by(|a, b| a.id == b.id);
+        if last_drops.as_ref() != Some(&drops) {
+            emit(NetEvent::Drops(drops.clone()));
+            last_drops = Some(drops);
         }
         // Dungeons stay in their region; a player near a region's edge
         // can be close to the next region's.

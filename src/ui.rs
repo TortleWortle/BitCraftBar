@@ -255,6 +255,7 @@ impl AppState {
     fn flush(&mut self) {
         let prefs = self.settings.sounds.clone();
         let fish_alerts = self.settings.escaped_fish.clone();
+        let drop_alerts = self.settings.drops.clone();
         let silent: Vec<Category> = Category::ALL.into_iter().filter(|c| !self.settings.notifies(*c)).collect();
         let mut settings_changed = false;
         let now = crate::core::types::now();
@@ -290,6 +291,16 @@ impl AppState {
                             crate::sound::play(Sound::EscapedFish, prefs.volume);
                         }
                     }
+                    // Per kind: notification and sound.
+                    NotificationKind::Drop(kind) => {
+                        if !drop_alerts.enabled(kind) {
+                            continue;
+                        }
+                        if !muted && drop_alerts.sounds(kind) {
+                            let sound = if kind.alerts_on_expiry() { Sound::LureExpired } else { Sound::Drop };
+                            crate::sound::play(sound, prefs.volume);
+                        }
+                    }
                     // Switched per floating window section (main window).
                     NotificationKind::Section(section) => {
                         if silent.contains(&section) {
@@ -320,7 +331,7 @@ impl AppState {
                     Sound::BossWeakness => prefs.boss_weakness,
                     Sound::BossRoom => prefs.boss_room,
                     // Played with their notifications (above).
-                    Sound::EscapedFish | Sound::DungeonRespawned => true,
+                    Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
                 };
                 if enabled && !muted {
                     crate::sound::play(sound, prefs.volume);

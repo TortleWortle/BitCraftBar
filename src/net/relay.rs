@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::RelayState;
 use crate::core::combat::{Cast, Contribution, Fight, Threat};
+use crate::core::drops::{Drop, DropKind};
 use crate::core::placeables::{self, Category, Interaction, Placeable};
 use crate::core::prospecting::{self, Prospect};
 #[cfg(test)]
@@ -687,6 +688,27 @@ impl Feed {
                     reward,
                     ends_at,
                 })
+            })
+            .collect()
+    }
+
+    /// Drops (user request; see [`crate::core::drops`]): the character's
+    /// own placeables whose `placeable_desc` tag is a drop kind (gem
+    /// geode, magnetic rock chunk, tree seed, tree stash, animal lure),
+    /// with the despawn time from `placeable_growth_timer`.
+    fn drops(&self) -> Vec<Drop> {
+        self.store
+            .rows("placeable_state")
+            .filter_map(|row| {
+                let id = key(row.first()?);
+                let desc = self.store.get("placeable_desc", &row.get(2).and_then(int)?.to_string())?;
+                let kind = DropKind::from_tag(desc.get(2)?.as_str()?)?;
+                let ends_at = self.store.rows("placeable_growth_timer").find_map(|t| {
+                    (t.get(2).map(key).as_deref() == Some(id.as_str())).then_some(())?;
+                    let at = t.get(1)?.as_array()?;
+                    (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
+                });
+                Some(Drop { id, kind, name: desc.get(1)?.as_str()?.to_string(), ends_at })
             })
             .collect()
     }
@@ -1372,7 +1394,7 @@ impl Feed {
             // Escaped fish and the other tracked placeables (a "Growing
             // Sagi Bird" isn't a crop) have their own lists.
             let tag = desc.get(2).and_then(Value::as_str).unwrap_or_default();
-            if tag == ESCAPED_FISH_TAG || Category::from_tag(tag).is_some() {
+            if tag == ESCAPED_FISH_TAG || Category::from_tag(tag).is_some() || DropKind::from_tag(tag).is_some() {
                 continue;
             }
             let tier = desc.get(3).and_then(int).unwrap_or(0);
@@ -1541,6 +1563,8 @@ pub struct RegionData {
     /// Filled orders at this region's markets.
     pub market: Option<MarketCollect>,
     pub escaped_fish: Vec<EscapedFish>,
+    /// Geodes, tree stashes, animal lures, … (see `core::drops`).
+    pub drops: Vec<Drop>,
     pub dungeons: Vec<Dungeon>,
     /// Enemies with contribution rows (DPS meter).
     pub fights: Vec<Fight>,
@@ -1702,6 +1726,7 @@ async fn session(
                     trades: feed.trade_offers(),
                     market: feed.market(region),
                     escaped_fish: feed.escaped_fish(),
+                    drops: feed.drops(),
                     dungeons: feed.dungeons(),
                     fights: feed.fights(),
                 }));
@@ -1841,6 +1866,27 @@ mod tests {
         ]);
         assert!(feed.sync_lookups().is_empty());
         assert!(tracked(&feed).is_empty());
+    }
+
+    #[test]
+    fn drops_by_tag_with_timer() {
+        let mut feed = Feed::new("7".into());
+        // Catalog rows as listed live (region 14).
+        feed.store.apply(&[
+            update("placeable_state", &[], &["[800, 7, 5001, 0]", "[801, 7, 5002, 0]", "[802, 7, 55, 0]"]),
+            update("placeable_desc", &[], &[
+                r#"{"id": 5001, "name": "Sturdy Gem Geode", "tag": "Geode", "tier": 3, "description": "", "rarity": [1, {}]}"#,
+                r#"{"id": 5002, "name": "Fine Animal Lure", "tag": "Animal Lure", "tier": 4, "description": "", "rarity": [1, {}]}"#,
+                r#"{"id": 55, "name": "Growing Basic Embergrain", "tag": "Farmed Crop", "tier": 1, "description": "", "rarity": [1, {}]}"#,
+            ]),
+            update("placeable_growth_timer", &[], &["[1, [1, [1795970773000000]], 800, 9]"]),
+        ]);
+        let drops = feed.drops();
+        assert_eq!(drops.len(), 2);
+        assert_eq!(drops.iter().find(|d| d.id == "800").map(|d| (d.kind, d.ends_at)), Some((DropKind::GemGeode, Some(1795970773.0))));
+        assert_eq!(drops.iter().find(|d| d.id == "801").map(|d| (d.kind, d.ends_at)), Some((DropKind::AnimalLure, None)));
+        // Not plants.
+        assert_eq!(feed.plants(true).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Growing Basic Embergrain"]);
     }
 
     #[test]

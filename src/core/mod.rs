@@ -2,6 +2,7 @@
 
 pub mod badges;
 pub mod combat;
+pub mod drops;
 pub mod dungeons;
 pub mod minimap;
 pub mod placeables;

@@ -24,6 +24,11 @@ pub enum Sound {
     /// A fish escaped from the ocean fish school: a quick four-note run
     /// up to a high ringing note.
     EscapedFish,
+    /// Something dropped to pick up (geode, magnetic chunk, tree seed or
+    /// stash): a bright sparkle, two quick high notes falling then up.
+    Drop,
+    /// An animal lure ran out: a soft two-note fall.
+    LureExpired,
     /// A nearby dungeon respawned: a bell up, down, then up an octave.
     DungeonRespawned,
     /// Prospecting: on the estimated spot of the next step (ping here): a
@@ -50,6 +55,8 @@ impl Sound {
             Sound::ResourceDepleted => &[(440.0, 0.0, 0.12), (440.0, 0.15, 0.12), (659.3, 0.3, 0.45)],
             Sound::TradeRequest => &[(784.0, 0.0, 0.15), (987.8, 0.1, 0.15), (1174.7, 0.2, 0.45)],
             Sound::EscapedFish => &[(659.3, 0.0, 0.1), (784.0, 0.06, 0.1), (987.8, 0.12, 0.1), (1318.5, 0.18, 0.55)],
+            Sound::Drop => &[(1568.0, 0.0, 0.1), (1318.5, 0.07, 0.1), (2093.0, 0.14, 0.45)],
+            Sound::LureExpired => &[(698.5, 0.0, 0.3), (523.3, 0.22, 0.5)],
             Sound::DungeonRespawned => &[(523.3, 0.0, 0.25), (784.0, 0.18, 0.25), (659.3, 0.36, 0.25), (1046.5, 0.54, 0.6)],
             Sound::ProspectSpot => &[(1046.5, 0.0, 0.3), (1046.5, 0.32, 0.5)],
             Sound::BossRoom => &[(392.0, 0.0, 0.3), (587.3, 0.2, 0.45), (392.0, 0.7, 0.3), (587.3, 0.9, 0.6)],

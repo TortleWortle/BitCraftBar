@@ -215,7 +215,8 @@ loading. No notification or sound. Data: relay `closed_listing_state`
 invisible keepalive window; layout from the user's canvas design "Main
 window (settings) · 680 V2", which replaced one long scrolling page): a
 normal titled window (680×760, resizable) with a **sidebar** (160px:
-General, Accounts, Prospecting, Dungeons, Fishing; the *Update
+General, Accounts, Prospecting, Dungeons, Mining, Forestry, Fishing,
+Hunting; the *Update
 available* row, or **Check for updates** while none is known (user
 request; see Releases, Update check), and Quit at its bottom) and the selected **page** on the
 right (scrolls), with the app version (`v0.1.3`, small, gray) fixed in
@@ -257,6 +258,7 @@ character search.
   request), the **T7 boss room alert** player count (not in the design,
   kept). The DPS meter's acknowledgement note (the user's wording) was
   dropped in the design. See DPS meter, Notifications.
+- **Mining**, **Forestry**, **Hunting**: drop alerts (see Drops).
 - **Fishing**: the **escaped fish** alert toggles (see Notifications).
 **Character card** (full width of the Accounts page; user request): the floating window's
 content (status line with current craft / gather target, stamina /
@@ -432,9 +434,15 @@ placeables, and its `placeable_group_desc` placement groups):
 | Surveyors | `Scholar's Surveyor` | Empty (charge) → charged (30 min) → full (collect) |
 | Other | `Leather`, `Bricks`, `Uncharted Tailoring`, `Uncharted Carpentry` | Wet boots → dried; unfinished bricks → smoldering (douse) → finished (chisel); cocoons; shipwreck planks |
 
-Not tracked: things that spawn and despawn by themselves (tree stashes
-and seeds, coconuts, shells, geodes, magnetic rocks, trophy fish, wild
-equous, animal lures; escaped fish have their own alert).
+Not tracked as sections: things that spawn and despawn by themselves
+(tree stashes and seeds, coconuts, shells, geodes, magnetic rocks,
+trophy fish, wild equous, animal lures). Escaped fish and some drops
+have their own alerts (see Drops).
+
+**Unused catalog entries** (checked live across all 9 mirrored regions,
+2026-12-07): no Rice, coconut trees (`Planted Tree`), or **Other**
+(boots, bricks, cocoons, shipwreck planks) placeable exists anywhere,
+so those sections are empty for now (unreleased or seasonal, likely).
 
 **Stage** (`placeables::classify`, from the catalog, not names; checked
 against every stage of the tracked tags, and live): an interaction that
@@ -484,6 +492,42 @@ ones, animals needing care; `NotificationKind::Section`, filtered in
 `AppState::flush`). Saved
 as lists of what's off (`hidden_sections`, `silent_sections`, by
 `Category::key`) so new sections start on.
+
+## Drops
+
+User request, after listing the catalog for placeables worth tracking:
+everything that isn't a section is a short-lived **drop**, owned by the
+player (invisible to others) and despawning on a timer
+(`placeable_growth_timer`), so the fixed placeable queries already carry
+them. `src/core/drops.rs` (tested), `Feed::drops`, `NetEvent::Drops`.
+
+| Kind (tag) | From | Lasts | Alert |
+|---|---|---|---|
+| Gem geode (`Geode`) | mining | 2 min | when it drops: "Gem geode — Sturdy Gem Geode · 2m to mine it" |
+| Magnetic rock chunk (`Magnetic Rock`) | mining | 2 min | when it drops |
+| Fertile tree seed (`Tree Seed`) | chopping | 30s | when it drops |
+| Tree stash (`Tree Stash`) | chopping | 30s | when it drops; gathering a food stash may (33%) spawn a goods stash, that a treasure stash: new entities, each alerts |
+| Animal lure (`Animal Lure`) | placed by the player | 2 min | when it **expires** (timer end, or its row going; it has no interaction, so nothing else removes it) |
+
+Not alerted (user picked these five): sparkstone ore chunks, trophy
+fish, summer shells, sea glass / seaweed / uncharted treasure, fallen
+coconuts, wild equous (live counts were low or zero).
+
+Drops out at the first list (app start, character added) are silent;
+lures out then still alert when they expire. Settings: main window
+*Mining* ("Gem geodes", "Magnetic rocks"), *Forestry* ("Tree seeds",
+"Tree stashes") and *Hunting* ("Lure expired"; card labels renamed by
+user request) pages, one **card** per kind like the
+General page's tracker cards (user request; shared
+`MainWindow::toggle_card` / `card_grid`): click = alert on / off, the
+speaker = its sound (`NotificationKind::Drop`, filtered in
+`AppState::flush`; also muted per character). Saved as `drops` (on /
+off per kind, **all off by default**: stashes and seeds come every few
+minutes while chopping) and `drops.muted` (kinds without sound, by
+`DropKind::key`; a list of what's off, so sound starts on). A version
+with a separate bell (notification) next to the speaker, the card on
+while either was on, was tried and reverted (user didn't like it).
+Not shown in any window (not asked for). Not seen live yet in the app.
 
 ## Prospecting
 
@@ -1043,6 +1087,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Resource depleted | User request. The gather target (see Gathering section) dies: **health reaches 0**, or a **fishing spot's timer reaches 0** (`Gather::is_dead`, checked on every update and the 1s tick). Once per resource (`gather_dead_handled`), only while it's still worked on (hit in the last 30s), and **only with stamina above 20%** (`GATHER_ALERT_STAMINA`; below that the player rests anyway and the idle / regen alerts cover it, user request). The went-idle alert in the next 60s is skipped (same news). Sound: see Sounds. |
 | Trade request | User request. Another player starts a trade with the character: a new `trade_session_state` row with the character as acceptor and status `sessionOffered`. "Trade request — <name> wants to trade" (initiator's `player_username_state`, "A player" until known). Once per session; sessions already open in the first list (app start, character added) are silent. Sound: see Sounds. **Unverified live** (no trade happened while building it; the query is accepted). |
 | Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Fishing* page: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
+| Drop / lure expired | User request. A gem geode, magnetic rock chunk, fertile tree seed or tree stash dropped for the character, or an animal lure it placed expired (see Drops). Per kind, off by default. |
 | Dungeon respawning / respawned | User request. A dungeon within the range setting (see Main window) is about to reopen. **Lead time** (setting, default 10s): when a collapsed dungeon's respawn time is that close (`DungeonTracker::due`, checked on every update and the 1s tick): "Dungeon respawning — Abandoned Immortal Outpost opens in 10s · 20 tiles away", once per collapse. Which dungeons: the same filter as the lists (range or Global, shown tiers). **When it opens** (lead 0, or when the early window was missed, e.g. the app started too late): it goes from collapsed to open (`DungeonTracker::update`; relay `is_collapsed` true → false, seen live right at its respawn time): "Dungeon respawned — … is open again · 20 tiles away"; skipped when it was already alerted early. Distance at that moment, from the last overworld position; only while online (an offline character's position is where it logged out) and not on the first list. Shown **once** when several characters are near it (`AppState::dungeon_alerts`, 60s). Sound: see Sounds. |
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
@@ -1082,7 +1127,11 @@ boss weakness), and **5%+ of the T7 dungeon's players in its boss
 room** (user request; with its notification; the player count is a
 setting). The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
-which is switched per rarity (see Notifications).
+which is switched per rarity (see Notifications). Likewise the **drop**
+sound (a bright sparkle: two quick high notes, then higher) and the
+**lure expired** sound (a soft two-note fall), switched per kind with
+their notifications, muted per kind with the card's speaker (see
+Drops).
 Each is a checkbox (all off by default) and applies to every character;
 a character's **Mute** button (its card) silences just that one
 (`CharacterSettings::muted`, checked in `AppState::flush`). Plus a
@@ -1132,6 +1181,7 @@ src/core/          No GPUI, no I/O (unit-tested):
   minimap.rs       Minimap overlay: scale calibration, clip to circle
   prospecting.rs   Next prospecting step estimate, search area,
                    movement heading, game coordinates
+  drops.rs         Drops (geodes, tree stashes, …) + animal lure expiry
   dungeons.rs      DungeonTracker (respawn detection) + DungeonFilter
                    (range / global, hidden tiers)
   status.rs        HealthStatus (healthy < warning < alert) + StatusMonitor
@@ -1150,7 +1200,7 @@ src/net/           Background Tokio runtime ("network" thread):
                    satiation, crafts, passive crafts, plants, food,
                    stats, health, position, online, username,
                    trade offers, market orders to collect, escaped fish,
-                   dungeons, prospecting
+                   drops, dungeons, prospecting
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -1628,19 +1678,6 @@ minute and not poll in a loop.
 Not used: `/player/<id>` (same fields as a search result; the websocket
 has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
 
-### BitJita (no longer used)
-
-Everything once came from BitJita: `wss://live.bitjita.com/` channels
-(`experience_state`, `stamina_state` (stopped sending when full),
-`satiation_state`, `character_stats_state`, `mobile_entity_state` (~16
-events/s while moving), `active_buff_state`, `progressive_action_state`)
-and REST `https://bitjita.com/api/` (`players?q=` search, max 50;
-`players/<id>` username / `signedIn` / regions; `/crafts`,
-`/passive-crafts`, `/placeables`, `/stats`, `items/<id>`,
-`placeables/<id>`). Its REST lagged behind the game and sometimes
-answered 500/404; its websocket could stop delivering on a healthy
-connection. Replaced by the relay (user request).
-
 ### Data decisions
 
 - **Max stamina / satiation / health**: relay `character_stats_state`
@@ -1744,7 +1781,9 @@ connection. Replaced by the relay (user request).
 - **Settings file**: `characters` (per character: `user_id`, `username`,
   `muted`, `floating_window`, `floating_origin`, `floating_compact`),
   `sounds` and `escaped_fish` (per reward rarity: `uncommon` … `mythic`,
-  default on), `dungeon_range` (small hex tiles, 0 = off, default 1000),
+  default on), `drops` (`gem_geode`, `magnetic_rock`, `tree_seed`,
+  `tree_stash`, `animal_lure`; default off; `muted`: kinds without
+  sound), `dungeon_range` (small hex tiles, 0 = off, default 1000),
   `dungeon_alert_lead` (seconds before a respawn, 0 = when it opens,
   default 10), `dungeon_hidden_tiers` (default none), `hidden_sections` /
   `silent_sections` (floating window sections not shown / not notifying,

@@ -14,6 +14,7 @@ use gpui::{
     size, svg,
 };
 
+use crate::core::drops::DropKind;
 use crate::core::dungeons;
 use crate::core::placeables::Category;
 use crate::core::status::HealthStatus;
@@ -51,11 +52,23 @@ enum Page {
     Accounts,
     Prospecting,
     Dungeons,
+    Mining,
+    Forestry,
     Fishing,
+    Hunting,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::General, Page::Accounts, Page::Prospecting, Page::Dungeons, Page::Fishing];
+    const ALL: [Page; 8] = [
+        Page::General,
+        Page::Accounts,
+        Page::Prospecting,
+        Page::Dungeons,
+        Page::Mining,
+        Page::Forestry,
+        Page::Fishing,
+        Page::Hunting,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -63,7 +76,10 @@ impl Page {
             Page::Accounts => "Accounts",
             Page::Prospecting => "Prospecting",
             Page::Dungeons => "Dungeons",
+            Page::Mining => "Mining",
+            Page::Forestry => "Forestry",
             Page::Fishing => "Fishing",
+            Page::Hunting => "Hunting",
         }
     }
 }
@@ -418,8 +434,6 @@ impl MainWindow {
             .child(self.tracker_grid(GENERAL_TRACKERS.len(), PROFESSION_TRACKERS, settings, theme))
     }
 
-    /// Rows of `TRACKER_COLUMNS` equal-width cards (GPUI 0.2 has no grid
-    /// columns); a short last row is padded so the widths stay equal.
     fn tracker_grid(
         &self,
         first_id: usize,
@@ -427,33 +441,50 @@ impl MainWindow {
         settings: &Settings,
         theme: Theme,
     ) -> impl IntoElement {
-        div().flex().flex_col().gap_2().children(trackers.chunks(TRACKER_COLUMNS).enumerate().map(|(row, chunk)| {
-            let cards = chunk.iter().enumerate().map(|(col, &(label, sections))| {
-                self.tracker_card(first_id + row * TRACKER_COLUMNS + col, label, sections, settings, theme)
-                    .into_any_element()
-            });
-            let padding = (chunk.len()..TRACKER_COLUMNS).map(|_| div().flex_1().into_any_element());
-            div().flex().gap_2().children(cards).children(padding)
+        card_grid(trackers.iter().enumerate().map(|(i, &(label, sections))| {
+            let shown = sections.iter().any(|&s| settings.shows(s));
+            let notifies = sections.iter().any(|&s| settings.notifies(s));
+            let status = format!("{}{}", if shown { "Shown" } else { "Hidden" }, if notifies { "" } else { " · muted" });
+            let description = sections.iter().map(|s| s.description()).collect::<Vec<_>>().join("\n");
+            let mute_tip =
+                if notifies { format!("Mute {label} notifications") } else { format!("Unmute {label} notifications") };
+            self.toggle_card(
+                ("tracker", "tracker-mute", first_id + i),
+                label,
+                status,
+                description,
+                mute_tip,
+                (shown, notifies),
+                theme,
+                move |s| sections.iter().for_each(|&section| s.set_shown(section, !shown)),
+                move |s| sections.iter().for_each(|&section| s.set_notifies(section, !notifies)),
+            )
+            .into_any_element()
         }))
     }
 
-    fn tracker_card(
+    /// A small card (user request): click it to switch something on or
+    /// off (green outline when on, grayed when off); the speaker in its
+    /// top-right corner mutes / unmutes it. `ids` = (card id, speaker id,
+    /// index).
+    #[allow(clippy::too_many_arguments)]
+    fn toggle_card(
         &self,
-        id: usize,
+        ids: (&'static str, &'static str, usize),
         label: &'static str,
-        sections: &'static [Category],
-        settings: &Settings,
+        status: String,
+        tooltip: impl Into<SharedString>,
+        mute_tooltip: String,
+        (on, sounding): (bool, bool),
         theme: Theme,
+        toggle: impl Fn(&mut Settings) + 'static,
+        mute: impl Fn(&mut Settings) + 'static,
     ) -> impl IntoElement {
-        let shown = sections.iter().any(|&s| settings.shows(s));
-        let notifies = sections.iter().any(|&s| settings.notifies(s));
-        let (st_show, st_mute) = (self.state.clone(), self.state.clone());
+        let (st_toggle, st_mute) = (self.state.clone(), self.state.clone());
         let green = status_color(HealthStatus::Healthy);
-        let status = format!("{}{}", if shown { "Shown" } else { "Hidden" }, if notifies { "" } else { " · muted" });
-        let description: SharedString =
-            sections.iter().map(|s| s.description()).collect::<Vec<_>>().join("\n").into();
+        let tooltip: SharedString = tooltip.into();
         let card = div()
-            .id(("tracker", id))
+            .id((ids.0, ids.2))
             .flex()
             .flex_col()
             .gap_0p5()
@@ -464,22 +495,20 @@ impl MainWindow {
             .rounded_lg()
             .border_1()
             .cursor_pointer()
-            .when(shown, |d| d.border_color(green).bg(rgba(0x34c7591f)))
-            .when(!shown, |d| d.border_color(theme.border).text_color(theme.secondary).hover(move |s| s.bg(theme.hover)))
+            .when(on, |d| d.border_color(green).bg(rgba(0x34c7591f)))
+            .when(!on, |d| d.border_color(theme.border).text_color(theme.secondary).hover(move |s| s.bg(theme.hover)))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
             .child(div().text_xs().text_color(theme.secondary).child(status))
-            .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip { text: description.clone(), theme }).into())
+            .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip { text: tooltip.clone(), theme }).into())
             .on_click(move |_, _, cx: &mut App| {
-                st_show.update(cx, |s, cx| {
-                    for &section in sections {
-                        s.settings.set_shown(section, !shown);
-                    }
+                st_toggle.update(cx, |s, cx| {
+                    toggle(&mut s.settings);
                     s.settings.save();
                     cx.notify();
                 })
             });
-        let mute = div()
-            .id(("tracker-mute", id))
+        let speaker = div()
+            .id((ids.1, ids.2))
             .absolute()
             .top_1()
             .right_1()
@@ -494,25 +523,20 @@ impl MainWindow {
             .hover(move |s| s.bg(theme.selected))
             .child(
                 svg()
-                    .path(if notifies { "icons/speaker.svg" } else { "icons/speaker_muted.svg" })
+                    .path(if sounding { "icons/speaker.svg" } else { "icons/speaker_muted.svg" })
                     .size(px(15.0))
-                    .text_color(if notifies { theme.text } else { theme.secondary }),
+                    .text_color(if sounding { theme.text } else { theme.secondary }),
             )
-            .tooltip(move |_, cx| {
-                let text = if notifies { format!("Mute {label} notifications") } else { format!("Unmute {label} notifications") };
-                cx.new(|_| crate::ui::Tooltip { text: text.into(), theme }).into()
-            })
+            .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip { text: mute_tooltip.clone().into(), theme }).into())
             .on_click(move |_, _, cx: &mut App| {
                 cx.stop_propagation();
                 st_mute.update(cx, |s, cx| {
-                    for &section in sections {
-                        s.settings.set_notifies(section, !notifies);
-                    }
+                    mute(&mut s.settings);
                     s.settings.save();
                     cx.notify();
                 })
             });
-        div().flex_1().min_w_0().relative().child(card).child(mute)
+        div().flex_1().min_w_0().relative().child(card).child(speaker)
     }
 
     fn general_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
@@ -918,6 +942,55 @@ impl MainWindow {
         ]
     }
 
+    // ---- Drops (Mining, Forestry, Hunting) ----
+
+    /// A page of drop alerts (user request): a note and one card per
+    /// kind, like the tracker cards: click = alert on / off, speaker =
+    /// its sound.
+    fn drops_page(
+        &self,
+        state: &AppState,
+        theme: Theme,
+        title: &'static str,
+        group_title: &'static str,
+        note: &'static str,
+        kinds: &[DropKind],
+    ) -> Vec<gpui::AnyElement> {
+        let alerts = &state.settings.drops;
+        let cards = kinds.iter().enumerate().map(|(i, &kind)| {
+            let on = alerts.enabled(kind);
+            let sounding = alerts.sounds(kind);
+            let status = format!("{}{}", if on { "On" } else { "Off" }, if sounding { "" } else { " · muted" });
+            let label = kind.label();
+            let mute_tip = if sounding { format!("Mute the {} sound", label.to_lowercase()) } else { format!("Unmute the {} sound", label.to_lowercase()) };
+            self.toggle_card(
+                ("drop", "drop-mute", i),
+                label,
+                status,
+                kind.description(),
+                mute_tip,
+                (on, sounding),
+                theme,
+                move |s| s.drops.set(kind, !on),
+                move |s| s.drops.set_sound(kind, !sounding),
+            )
+            .into_any_element()
+        });
+        vec![
+            page_title(title).into_any_element(),
+            group(group_title)
+                .child(div().text_color(theme.secondary).child(note))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary)
+                        .child("Click a card to turn its alert on or off. The speaker mutes its sound."),
+                )
+                .child(card_grid(cards))
+                .into_any_element(),
+        ]
+    }
+
     // ---- Fishing ----
 
     /// Escaped fish alerts (user request): one checkbox per rarity the
@@ -950,7 +1023,31 @@ impl Render for MainWindow {
             Page::Accounts => self.accounts_page(state, theme, cx),
             Page::Prospecting => self.prospecting_page(state, theme),
             Page::Dungeons => self.dungeons_page(state, theme),
+            Page::Mining => self.drops_page(
+                state,
+                theme,
+                "Mining",
+                "Drops",
+                "Mining sometimes knocks something loose that you have 2 minutes to mine before it's gone. Alert when one drops.",
+                &[DropKind::GemGeode, DropKind::MagneticRock],
+            ),
+            Page::Forestry => self.drops_page(
+                state,
+                theme,
+                "Forestry",
+                "Drops",
+                "Chopping sometimes drops a seed or a stash that you have 30 seconds to gather (a gathered stash can turn into a better one). Alert when one drops.",
+                &[DropKind::TreeSeed, DropKind::TreeStash],
+            ),
             Page::Fishing => self.fishing_page(state, theme),
+            Page::Hunting => self.drops_page(
+                state,
+                theme,
+                "Hunting",
+                "Animal lures",
+                "A lure attracts animals for 2 minutes after you place it. Alert when it runs out.",
+                &[DropKind::AnimalLure],
+            ),
         };
 
         div()
@@ -991,6 +1088,19 @@ impl Render for MainWindow {
                     ),
             )
     }
+}
+
+/// Rows of `TRACKER_COLUMNS` equal-width cards (GPUI 0.2 has no grid
+/// columns); a short last row is padded so the widths stay equal.
+fn card_grid(cards: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
+    let mut cards: Vec<gpui::AnyElement> = cards.into_iter().collect();
+    let mut rows = Vec::new();
+    while !cards.is_empty() {
+        let row: Vec<gpui::AnyElement> = cards.drain(..TRACKER_COLUMNS.min(cards.len())).collect();
+        let padding = (row.len()..TRACKER_COLUMNS).map(|_| div().flex_1());
+        rows.push(div().flex().gap_2().children(row).children(padding));
+    }
+    div().flex().flex_col().gap_2().children(rows)
 }
 
 /// Page heading (15px semibold).
