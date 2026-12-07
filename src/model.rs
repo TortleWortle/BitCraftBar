@@ -18,6 +18,7 @@ use crate::core::trackers::{
 use crate::core::types::{
     EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now,
 };
+use crate::settings::Settings;
 use crate::sound::Sound;
 use crate::net::{Command, NetEvent, RelayPlayer, RelayState};
 
@@ -40,16 +41,21 @@ pub const GATHER_ALERT_STAMINA: f64 = 0.2;
 /// follows is skipped (same news twice).
 const GATHER_ALERT_QUIETS_IDLE: f64 = 60.0;
 
-pub struct Notification {
-    pub title: String,
-    pub body: String,
-    pub kind: NotificationKind,
+/// One thing to tell the user about a character: a desktop notification,
+/// a sound, or both. Whether each goes out is decided in one place,
+/// [`AlertKind::allowed`] (then the character's Mute for the sound).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    /// (title "<name>: <event>", body); None: a sound only.
+    pub notification: Option<(String, String)>,
+    pub sound: Option<Sound>,
+    pub kind: AlertKind,
 }
 
-/// Which setting decides whether a notification shows.
+/// Which setting switches an alert.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum NotificationKind {
-    /// Always shown (sounds, if any, are separate `Sound` events).
+pub enum AlertKind {
+    /// Always shown; its sound has its own checkbox (`SoundSettings`).
     #[default]
     Always,
     /// A fish escaped from an ocean school (user request): shown, with
@@ -64,9 +70,30 @@ pub enum NotificationKind {
     /// and several characters near the same dungeon show it once.
     DungeonRespawned(String),
     /// Something in a floating window section finished or is ready
-    /// (craft, passive craft, plants, trees, traps, …): shown when that
-    /// section's notifications are on (`Settings::notifies`).
+    /// (craft, passive craft, plants, trees, traps, …): shown, with its
+    /// sound, when that section's notifications are on
+    /// (`Settings::notifies`; the speaker on its card).
     Section(Category),
+}
+
+impl AlertKind {
+    /// (show the notification, play the sound) for these settings, before
+    /// the character's Mute. A sound goes with its notification: an alert
+    /// switched off is silent too.
+    pub fn allowed(&self, settings: &Settings, sound: Option<Sound>) -> (bool, bool) {
+        let on = match self {
+            AlertKind::Always | AlertKind::DungeonRespawned(_) => true,
+            AlertKind::EscapedFish(reward) => settings.escaped_fish.enabled(*reward),
+            AlertKind::Drop(kind) => settings.drops.enabled(*kind),
+            AlertKind::Section(section) => settings.notifies(*section),
+        };
+        let sound_on = match (self, sound) {
+            (_, None) => false,
+            (AlertKind::Drop(kind), Some(_)) => settings.drops.sounds(*kind),
+            (_, Some(s)) => settings.sounds.enabled(s),
+        };
+        (on, on && sound_on)
+    }
 }
 
 pub struct Model {
@@ -136,7 +163,6 @@ pub struct Model {
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
-    sounds: Vec<Sound>,
     was_idle_full: bool,
     /// Relay position and when it last changed ("Active" while moving).
     position: Option<Position>,
@@ -158,7 +184,9 @@ pub struct Model {
     last_alert_at: HashMap<String, f64>,
 
     commands: Vec<Command>,
-    notifications: Vec<Notification>,
+    /// Notifications and sounds for `AppState::flush` (none while
+    /// loading, see [`Self::emit`]).
+    alerts: Vec<Alert>,
 }
 
 impl Model {
@@ -199,7 +227,6 @@ impl Model {
             dungeon: DungeonRun::default(),
             health: None,
             max_health: None,
-            sounds: Vec::new(),
             was_idle_full: false,
             position: None,
             moved_at: None,
@@ -214,7 +241,7 @@ impl Model {
             relay_player: None,
             last_alert_at: HashMap::new(),
             commands: Vec::new(),
-            notifications: Vec::new(),
+            alerts: Vec::new(),
         };
         model.commands.push(Command::Track(model.user_id.clone()));
         model.evaluate();
@@ -225,14 +252,10 @@ impl Model {
         std::mem::take(&mut self.commands)
     }
 
-    /// Sound events since the last call (played by `AppState::flush` if
-    /// enabled in the settings).
-    pub fn take_sounds(&mut self) -> Vec<Sound> {
-        std::mem::take(&mut self.sounds)
-    }
-
-    pub fn take_notifications(&mut self) -> Vec<Notification> {
-        std::mem::take(&mut self.notifications)
+    /// Alerts since the last call (shown / played by `AppState::flush` as
+    /// the settings allow).
+    pub fn take_alerts(&mut self) -> Vec<Alert> {
+        std::mem::take(&mut self.alerts)
     }
 
     pub fn active_craft(&self) -> Option<Craft> {
@@ -299,14 +322,24 @@ impl Model {
         self.username.clone().unwrap_or_else(|| format!("Character {}", self.user_id))
     }
 
-    /// Notification titled "<name>: <title>" (several characters).
-    fn notify(&mut self, title: &str, body: String) {
-        self.notify_kind(title, body, NotificationKind::Always);
+    /// Every alert goes through here: never while loading (the first
+    /// data isn't news).
+    fn emit(&mut self, alert: Alert) {
+        if !self.is_loading {
+            self.alerts.push(alert);
+        }
     }
 
-    fn notify_kind(&mut self, title: &str, body: String, kind: NotificationKind) {
+    /// Notification titled "<name>: <title>" (several characters), with
+    /// its sound if any.
+    fn alert(&mut self, title: &str, body: String, kind: AlertKind, sound: Option<Sound>) {
         let title = format!("{}: {title}", self.name());
-        self.notifications.push(Notification { title, body, kind });
+        self.emit(Alert { notification: Some((title, body)), sound, kind });
+    }
+
+    /// A sound without a notification (idle, prospecting cues, …).
+    fn sound(&mut self, sound: Sound) {
+        self.emit(Alert { notification: None, sound: Some(sound), kind: AlertKind::Always });
     }
 
     /// Events for another character are ignored.
@@ -340,16 +373,14 @@ impl Model {
                 let room = player.as_ref().filter(|p| p.signed_in).and_then(|p| p.dungeon);
                 let news = self.dungeon.update(room, self.boss_room_players as usize, now);
                 // T7: people heading into the boss room (user request).
-                if let Some((others, total)) = news.boss_room
-                    && !self.is_loading
-                {
+                if let Some((others, total)) = news.boss_room {
                     let pct = others as f64 / total as f64 * 100.0;
                     let who = if others == 1 { "1 player is".to_string() } else { format!("{others} players are") };
-                    self.notify("Boss room", format!("{who} in the boss room ({pct:.0}% of {total})"));
-                    self.sounds.push(Sound::BossRoom);
+                    let body = format!("{who} in the boss room ({pct:.0}% of {total})");
+                    self.alert("Boss room", body, AlertKind::Always, Some(Sound::BossRoom));
                 }
                 if news.weakness {
-                    self.sounds.push(Sound::BossWeakness);
+                    self.sound(Sound::BossWeakness);
                 }
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
@@ -370,8 +401,8 @@ impl Model {
                 let searching = self.prospect.clone().filter(|_| !self.is_offline);
                 self.prospect_timer.update(self.prospect.as_ref(), now);
                 match self.prospect_cues.update(searching.as_ref(), self.overworld) {
-                    Some(prospecting::Cue::Spot) => self.sounds.push(Sound::ProspectSpot),
-                    Some(prospecting::Cue::Found) => self.sounds.push(Sound::ProspectFound),
+                    Some(prospecting::Cue::Spot) => self.sound(Sound::ProspectSpot),
+                    Some(prospecting::Cue::Found) => self.sound(Sound::ProspectFound),
                     None => {}
                 }
             }
@@ -510,7 +541,7 @@ impl Model {
         let full = self.stamina.fraction().is_some_and(|f| f > IDLE_SOUND_STAMINA);
         let now_idle_full = idle && full && !self.is_offline && !self.is_loading;
         if now_idle_full && !self.was_idle_full && !self.idle_after_moving {
-            self.sounds.push(Sound::IdleFull);
+            self.sound(Sound::IdleFull);
         }
         self.was_idle_full = now_idle_full;
     }
@@ -549,10 +580,8 @@ impl Model {
                 continue;
             }
             self.last_alert_at.insert(report.source.clone(), self.now);
-            if turned_red && report.source == FOOD_SOURCE {
-                self.sounds.push(Sound::OutOfFood);
-            }
-            self.notify(&report.source, report.message);
+            let sound = (turned_red && report.source == FOOD_SOURCE).then_some(Sound::OutOfFood);
+            self.alert(&report.source, report.message, AlertKind::Always, sound);
         }
     }
 
@@ -563,44 +592,41 @@ impl Model {
         let first = self.seen_trades.is_none();
         let seen = self.seen_trades.get_or_insert_with(Default::default);
         let new: Vec<_> = offers.into_iter().filter(|o| seen.insert(o.id.clone())).collect();
-        if first || self.is_loading {
+        if first {
             return;
         }
         for offer in new {
             let who = offer.from.unwrap_or_else(|| "A player".into());
-            self.notify("Trade request", format!("{who} wants to trade"));
-            self.sounds.push(Sound::TradeRequest);
+            self.alert("Trade request", format!("{who} wants to trade"), AlertKind::Always, Some(Sound::TradeRequest));
         }
     }
 
     /// A fish escaped from the ocean fish school (user request): one
     /// notification per fish (each catch in the chase spawns the next
-    /// one), filtered by the rarity it awards in `AppState::flush`, which
-    /// also plays its sound. Fish already out in the first list (app
-    /// start, character added) aren't news.
+    /// one), with its sound, switched by the rarity it awards. Fish
+    /// already out in the first list (app start, character added) aren't
+    /// news.
     fn handle_escaped_fish(&mut self, fish: Vec<EscapedFish>) {
         let first = self.seen_fish.is_none();
         let seen = self.seen_fish.get_or_insert_with(Default::default);
         let new: Vec<_> = fish.iter().filter(|f| seen.insert(f.id.clone())).cloned().collect();
         self.escaped_fish = fish;
-        if first || self.is_loading {
+        if first {
             return;
         }
         for f in new {
             let reward = f.reward.map(|r| format!(" · {}", r.name())).unwrap_or_default();
             let left = f.ends_at.map(|end| format!(" · {} to catch it", duration_string(end - self.now))).unwrap_or_default();
-            self.notify_kind("Escaped fish", format!("{}{reward}{left}", f.name), NotificationKind::EscapedFish(f.reward));
+            let body = format!("{}{reward}{left}", f.name);
+            self.alert("Escaped fish", body, AlertKind::EscapedFish(f.reward), Some(Sound::EscapedFish));
         }
     }
 
-    /// Drop alerts (user request): filtered per kind in
-    /// `AppState::flush`, which also plays the sound. None while loading.
+    /// Drop alerts (user request), with their sound, switched per kind.
     fn notify_drops(&mut self, alerts: Vec<DropAlert>) {
-        if self.is_loading {
-            return;
-        }
         for a in alerts {
-            self.notify_kind(a.kind.title(), a.body, NotificationKind::Drop(a.kind));
+            let sound = if a.kind.alerts_on_expiry() { Sound::LureExpired } else { Sound::Drop };
+            self.alert(a.kind.title(), a.body, AlertKind::Drop(a.kind), Some(sound));
         }
     }
 
@@ -611,8 +637,8 @@ impl Model {
         self.dungeons.list(self.overworld)
     }
 
-    /// A nearby dungeon respawned (user request): notification (+ sound,
-    /// `AppState::flush`). Only while online: an offline character's
+    /// A nearby dungeon respawned (user request): notification + sound
+    /// (once for several characters, `AppState::flush`). Only while online: an offline character's
     /// position is where it logged out, and nobody is playing it. Range =
     /// distance when it respawns. With a lead time, dungeons alerted early
     /// (`check_dungeons_due`) don't alert again here.
@@ -623,7 +649,7 @@ impl Model {
         }
         for (d, distance) in respawned {
             let body = format!("{} is open again{}", d.name, away(distance));
-            self.notify_kind("Dungeon respawned", body, NotificationKind::DungeonRespawned(d.id));
+            self.alert("Dungeon respawned", body, AlertKind::DungeonRespawned(d.id), Some(Sound::DungeonRespawned));
         }
         self.check_dungeons_due();
     }
@@ -637,7 +663,7 @@ impl Model {
         for (d, distance) in self.dungeons.due(self.now, self.overworld) {
             let left = d.respawn_at.map_or(String::new(), |at| duration_string(at - self.now));
             let body = format!("{} opens in {left}{}", d.name, away(distance));
-            self.notify_kind("Dungeon respawning", body, NotificationKind::DungeonRespawned(d.id));
+            self.alert("Dungeon respawning", body, AlertKind::DungeonRespawned(d.id), Some(Sound::DungeonRespawned));
         }
     }
 
@@ -662,20 +688,17 @@ impl Model {
             return;
         }
         let body = if g.shows_timer() { format!("{}: time's up", g.name) } else { format!("{} is used up", g.name) };
-        self.notify("Resource depleted", body);
-        self.sounds.push(Sound::ResourceDepleted);
+        self.alert("Resource depleted", body, AlertKind::Always, Some(Sound::ResourceDepleted));
         self.gather_alert_at = Some(self.now);
     }
 
     fn collect_notifications(&mut self) {
         self.check_gather_dead();
-        let completed = self.crafts.take_completed();
-        if !completed.is_empty() && !self.is_loading {
-            self.sounds.push(Sound::CraftFinished);
-        }
-        for craft in completed {
+        // One sound for crafts finishing together.
+        for (i, craft) in self.crafts.take_completed().into_iter().enumerate() {
             let body = format!("{} at {} is done", craft.name, craft.building.as_deref().unwrap_or("station"));
-            self.notify_kind("Craft finished", body, NotificationKind::Section(Category::Crafts));
+            let sound = (i == 0).then_some(Sound::CraftFinished);
+            self.alert("Craft finished", body, AlertKind::Section(Category::Crafts), sound);
         }
         let finished = self.passive.take_finished();
         if !finished.is_empty() {
@@ -688,7 +711,7 @@ impl Model {
                 .map(|(k, n)| if n > 1 { format!("{n}× {k}") } else { k })
                 .collect::<Vec<_>>()
                 .join("\n");
-            self.notify_kind("Passive craft finished", body, NotificationKind::Section(Category::Passive));
+            self.alert("Passive craft finished", body, AlertKind::Section(Category::Passive), None);
         }
         // Tiers finishing close together: one notification.
         let mut grown_tiers = self.plants.take_finished();
@@ -697,15 +720,12 @@ impl Model {
             let names = grown_tiers.iter().map(|t| format!("T{}", t.tier)).collect::<Vec<_>>().join(", ");
             let ready: usize = grown_tiers.iter().map(|t| t.grown).sum();
             let body = format!("All {names} plants have finished growing ({ready} ready to harvest)");
-            self.notify_kind("Plants grown", body, NotificationKind::Section(Category::Plants));
+            self.alert("Plants grown", body, AlertKind::Section(Category::Plants), None);
         }
         // Trees mature, traps / sifters full, animals hungry, …: one per
         // category (ready, needs).
         for (category, title, body) in placeables::notifications(&self.placeables.take_finished()) {
-            self.notify_kind(title, body, NotificationKind::Section(category));
-        }
-        if self.is_loading {
-            self.notifications.clear();
+            self.alert(title, body, AlertKind::Section(category), None);
         }
     }
 
@@ -740,4 +760,44 @@ impl Model {
 /// " · 20 tiles away" for dungeon alerts; empty when the distance is unknown.
 fn away(distance: f64) -> String {
     dungeons::distance_string(distance).map_or(String::new(), |d| format!(" · {d} away"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alerts_switched_with_their_sound() {
+        let mut s = Settings::default();
+        s.sounds.craft_finished = true;
+        let crafts = AlertKind::Section(Category::Crafts);
+        assert_eq!(crafts.allowed(&s, Some(Sound::CraftFinished)), (true, true));
+        // The section's speaker silences the notification and its sound.
+        s.set_notifies(Category::Crafts, false);
+        assert_eq!(crafts.allowed(&s, Some(Sound::CraftFinished)), (false, false));
+        // A sound's own checkbox.
+        assert_eq!(AlertKind::Always.allowed(&s, Some(Sound::TradeRequest)), (true, false));
+        assert_eq!(AlertKind::Always.allowed(&s, None), (true, false));
+        // Drops: per kind, the card's speaker for the sound.
+        let geode = AlertKind::Drop(DropKind::GemGeode);
+        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (false, false));
+        s.drops.set(DropKind::GemGeode, true);
+        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (true, true));
+        s.drops.set_sound(DropKind::GemGeode, false);
+        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (true, false));
+        // Escaped fish and dungeon respawns: with their notification.
+        assert_eq!(AlertKind::EscapedFish(None).allowed(&s, Some(Sound::EscapedFish)), (true, true));
+        assert_eq!(AlertKind::DungeonRespawned("1".into()).allowed(&s, Some(Sound::DungeonRespawned)), (true, true));
+    }
+
+    #[test]
+    fn nothing_while_loading() {
+        let mut m = Model::new("1".into(), None);
+        assert!(m.is_loading);
+        m.sound(Sound::BossWeakness);
+        assert!(m.take_alerts().is_empty());
+        m.is_loading = false;
+        m.sound(Sound::BossWeakness);
+        assert_eq!(m.take_alerts().len(), 1);
+    }
 }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::drops::DropKind;
 use crate::core::placeables::Category;
 use crate::core::types::Rarity;
+use crate::sound::Sound;
 
 /// The original user's character; change it with the character search.
 pub const DEFAULT_USER_ID: &str = "648518346633885895";
@@ -187,6 +188,26 @@ impl Default for SoundSettings {
             boss_weakness: false,
             boss_room: false,
             volume: 0.5,
+        }
+    }
+}
+
+impl SoundSettings {
+    /// This sound's checkbox. Sounds without one play with their
+    /// notification, which has its own switch (escaped fish per rarity,
+    /// drops per kind, dungeon respawns by the range).
+    pub fn enabled(&self, sound: Sound) -> bool {
+        match sound {
+            Sound::CraftFinished => self.craft_finished,
+            Sound::OutOfFood => self.out_of_food,
+            Sound::IdleFull => self.idle_full,
+            Sound::ResourceDepleted => self.resource_depleted,
+            Sound::TradeRequest => self.trade_request,
+            Sound::ProspectSpot => self.prospect_spot,
+            Sound::ProspectFound => self.prospect_found,
+            Sound::BossWeakness => self.boss_weakness,
+            Sound::BossRoom => self.boss_room,
+            Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
         }
     }
 }

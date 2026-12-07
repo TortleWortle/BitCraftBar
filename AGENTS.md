@@ -492,8 +492,9 @@ category to `alerts_needs` to change that.
 *Show* (click the card; floating windows + cards) and *Notify* (its
 speaker; its finished / ready notifications:
 craft finished, passive craft finished, plants grown, the placeable
-ones, animals needing care; `NotificationKind::Section`, filtered in
-`AppState::flush`). Saved
+ones, animals needing care, **and their sounds**: the craft finished
+sound too, which used to play with the speaker off; `AlertKind::Section`,
+filtered in `AppState::flush`). Saved
 as lists of what's off (`hidden_sections`, `silent_sections`, by
 `Category::key`) so new sections start on.
 
@@ -524,7 +525,7 @@ lures out then still alert when they expire. Settings: main window
 user request) pages, one **card** per kind like the
 General page's tracker cards (user request; shared
 `MainWindow::toggle_card` / `card_grid`): click = alert on / off, the
-speaker = its sound (`NotificationKind::Drop`, filtered in
+speaker = its sound (`AlertKind::Drop`, filtered in
 `AppState::flush`; also muted per character). Saved as `drops` (on /
 off per kind, **all off by default**: stashes and seeds come every few
 minutes while chopping) and `drops.muted` (kinds without sound, by
@@ -1091,8 +1092,24 @@ Activity rows are checked top to bottom.
 Desktop notifications via `notify-rust` (`src/notifier.rs`; macOS
 Notification Center, Windows toasts, freedesktop on Linux), sent from a
 thread. Produced by each character's `Model` (`collect_notifications`,
-`collect_alert_notifications`), never while that character is loading,
-titled `<name>: <event>` (`Model::notify`). Sent for:
+`collect_alert_notifications`, the handlers), titled `<name>: <event>`.
+
+**One pipeline for notifications and sounds** (`model::Alert`): the
+model emits an `Alert` = an optional notification, an optional sound
+and an `AlertKind` saying which setting switches it (`Always`,
+`EscapedFish(rarity)`, `Drop(kind)`, `DungeonRespawned(key)`,
+`Section(category)`). `Model::emit` drops every alert **while the
+character is loading** (one gate instead of a check in each handler;
+state that has to be updated while loading still is, e.g. "already
+alerted" sets). `AppState::flush` takes them (`Model::take_alerts`) and
+asks `AlertKind::allowed(settings, sound)` → (show the notification,
+play the sound): a kind's setting switches both (a sound goes with its
+notification), a drop's sound also has the card's speaker, any other
+sound its checkbox (`SoundSettings::enabled`); then the character's
+**Mute** and the dungeon dedupe (one alert per dungeon however many
+characters see it). Before, notifications and sounds were two lists
+with their own loading checks and filters, and the Crafts speaker
+didn't silence the craft finished sound. Tested in `model.rs`. Sent for:
 
 | Event | Rule |
 |---|---|
@@ -1102,7 +1119,7 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Passive craft finished | When a passive craft's computed end time passes (1s tick) or it's reported complete, once per craft. **Batched**: everything finishing in the same check is one notification. **Bulk debounce** (user request: bulk starts finish 5–10s apart): a finished craft waits while another craft of the **same item** (name) finishes within 20s (`PASSIVE_BATCH_GAP`; running with a known end; queued ones don't hold it), so a bulk is one "3× Cloth at Loom" when its last craft is done. Crafts already finished in the first list are silent. |
 | Resource depleted | User request. The gather target (see Gathering section) dies: **health reaches 0**, or a **fishing spot's timer reaches 0** (`Gather::is_dead`, checked on every update and the 1s tick). Once per resource (`gather_dead_handled`), only while it's still worked on (hit in the last 30s), and **only with stamina above 20%** (`GATHER_ALERT_STAMINA`; below that the player rests anyway and the idle / regen alerts cover it, user request). The went-idle alert in the next 60s is skipped (same news). Sound: see Sounds. |
 | Trade request | User request. Another player starts a trade with the character: a new `trade_session_state` row with the character as acceptor and status `sessionOffered`. "Trade request — <name> wants to trade" (initiator's `player_username_state`, "A player" until known). Once per session; sessions already open in the first list (app start, character added) are silent. Sound: see Sounds. **Unverified live** (no trade happened while building it; the query is accepted). |
-| Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Fishing* page: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
+| Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Fishing* page: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`AlertKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
 | Drop / lure expired | User request. A gem geode, magnetic rock chunk, fertile tree seed or tree stash dropped for the character, or an animal lure it placed expired (see Drops). Per kind, off by default. |
 | Dungeon respawning / respawned | User request. A dungeon within the range setting (see Main window) is about to reopen. **Lead time** (setting, default 10s): when a collapsed dungeon's respawn time is that close (`DungeonTracker::due`, checked on every update and the 1s tick): "Dungeon respawning — Abandoned Immortal Outpost opens in 10s · 20 tiles away", once per collapse. Which dungeons: the same filter as the lists (range or Global, shown tiers). **When it opens** (lead 0, or when the early window was missed, e.g. the app started too late): it goes from collapsed to open (`DungeonTracker::update`; relay `is_collapsed` true → false, seen live right at its respawn time): "Dungeon respawned — … is open again · 20 tiles away"; skipped when it was already alerted early. Distance at that moment, from the last overworld position; only while online (an offline character's position is where it logged out) and not on the first list. Shown **once** when several characters are near it (`AppState::dungeon_alerts`, 60s). Sound: see Sounds. |
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
@@ -1166,9 +1183,9 @@ a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
 food, three pulses = idle. Played with **rodio** (no default features, so
-no decoders) on a short-lived thread. The model emits `Sound` events
-(`Model::take_sounds`, never while loading); `AppState::flush` plays the
-enabled ones.
+no decoders) on a short-lived thread. The model emits them as `Alert`s,
+alone or with their notification (see Notifications, one pipeline);
+`AppState::flush` plays the enabled ones.
 
 ## Architecture
 
@@ -1178,6 +1195,10 @@ src/ui.rs          AppState (characters + settings + tray + popup + search)
                    and the Panel view (popup)
 src/main_window.rs Main window: sidebar pages (settings, character cards,
                    character search, floating toggle)
+src/overlay.rs     What the always-on-top windows share: open (on top, no
+                   focus), saved position or default, debounced position
+                   save, open / close one per character, the card,
+                   window sized to the card, the ✕ button
 src/floating.rs    Floating window (toggle, drag, saved position)
 src/prospect_window.rs  Prospecting window (auto open/close, minimap,
                    arrow controls)
@@ -1187,7 +1208,8 @@ src/dps_window.rs  DPS meter (auto open/close in dungeons)
 src/cast_window.rs Boss cast bar (the meter's windups in a thin window)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
-                   status evaluation; notifications; label text
+                   status evaluation; alerts (notifications + sounds,
+                   `Alert` / `AlertKind`); label text
 src/platform.rs    Native bits GPUI lacks: tray DPI scale,
                    set window frame, global mouse state, no-activate /
                    topmost, window drag, click-through (macOS AppKit /
@@ -1318,12 +1340,24 @@ Events for a character that's no longer tracked are dropped.
   `set_window_frame` converts with the live offsets (`GetWindowInfo`).
   It used to pass GPUI's origin straight through, so every resize moved
   the window ~8 px right and shrank it: the floating window crept right
-  (user report). The floating and prospecting windows resize with
-  `platform::resize_keeping_top_left`, which reads the corner from the
+  (user report). The overlay windows (floating, prospecting, DPS meter)
+  resize with `platform::resize_keeping_top_left` (`overlay::Fit`), which reads the corner from the
   native window (macOS `frame`, Windows `SWP_NOMOVE`) instead of
   round-tripping GPUI's bounds (on macOS those are relative to the
   window's own screen, so a window on a second display would have
   jumped).
+- **Overlay windows share `src/overlay.rs`** (floating, prospecting,
+  DPS meter, cast bar, minimap overlay): `open` (the window options:
+  PopUp, no focus, transparent, `make_overlay`), `origin` (saved
+  position unless its display is gone, else the window's default),
+  `remember_origin` (saves moves to a settings field after 500ms),
+  `sync_per_character` (open / close one per character from a `wanted`
+  rule; removed characters close), `card`, `sized_to_card` + `Fit`
+  (resize to the card; the size last asked for is kept per window view)
+  and `close_button`. Each window keeps only what's its own (default
+  spot, content, what ✕ does). They were five copies of the same
+  ~60 lines; a fix in one (e.g. a saved position off screen) had to be
+  repeated in each. A new overlay window should use these.
 - **No keepalive window**: GPUI quits on Linux/Windows when the last window
   closes. An invisible 1×1 window used to stay open for that; the main
   window does it now (it's open until the app quits, see Main window).

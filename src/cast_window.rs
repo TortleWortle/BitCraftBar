@@ -9,11 +9,9 @@
 //! tracked character is in a dungeon room (`sync`, every second), for the
 //! first such character. Movable; position saved (`cast_bar_origin`).
 
-use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Entity, FontWeight, MouseButton, Render, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, point,
+    App, Bounds, Context, Entity, FontWeight, MouseButton, Render, Subscription, Window, WindowControlArea, WindowHandle, div, point,
     prelude::*, px, rgb, size,
 };
 
@@ -41,55 +39,31 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     };
     if wanted && !open {
         open_window(state, cx);
-    } else if !wanted && open {
-        let handle = state.update(cx, |s, _| s.cast_window.take());
-        if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
+    } else if !wanted
+        && open
+        && let Some(handle) = state.update(cx, |s, _| s.cast_window.take())
+    {
+        crate::overlay::close(handle, cx);
     }
 }
 
 fn open_window(state: &Entity<AppState>, cx: &mut App) {
-    let saved = state.read(cx).settings.cast_bar_origin;
-    let origin = match saved {
-        Some((x, y)) if cx.displays().iter().any(|d| d.bounds().contains(&point(px(x), px(y)))) => point(px(x), px(y)),
-        // Default: top middle of the main display (where boss names
-        // usually are); the user moves it.
-        _ => match cx.primary_display().map(|d| d.bounds()) {
-            Some(screen) => point(screen.center().x - px(WIDTH / 2.0), screen.top() + px(80.0)),
-            None => point(px(100.0), px(100.0)),
-        },
-    };
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds {
-            origin,
-            size: size(px(WIDTH), px(HEIGHT)),
-        }))),
-        titlebar: None,
-        // Never take focus from the game; on top like the meter.
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: true,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("bitcraft-tracker".into()),
-        ..Default::default()
-    };
+    // Default: top middle of the main display (where boss names usually
+    // are); the user moves it.
+    let origin = crate::overlay::origin(
+        state.read(cx).settings.cast_bar_origin,
+        |screen| point(screen.center().x - px(WIDTH / 2.0), screen.top() + px(80.0)),
+        cx,
+    );
+    let bounds = Bounds { origin, size: size(px(WIDTH), px(HEIGHT)) };
     let st = state.clone();
-    match cx.open_window(options, move |window, cx| {
-        crate::platform::make_overlay(window);
-        cx.new(|cx| CastWindow::new(st, window, cx))
-    }) {
-        Ok(handle) => state.update(cx, |s, _| s.cast_window = Some(handle)),
-        Err(e) => eprintln!("failed to open the cast bar: {e}"),
+    if let Some(handle) = crate::overlay::open(bounds, "cast bar", cx, move |window, cx| cx.new(|cx| CastWindow::new(st, window, cx))) {
+        state.update(cx, |s, _| s.cast_window = Some(handle));
     }
 }
 
 pub struct CastWindow {
     state: Entity<AppState>,
-    save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,24 +71,9 @@ impl CastWindow {
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            // Remember where the user moved it (debounced).
-            cx.observe_window_bounds(window, |this, window, cx| {
-                let origin = window.bounds().origin;
-                let origin = (f32::from(origin.x), f32::from(origin.y));
-                if this.state.read(cx).settings.cast_bar_origin == Some(origin) {
-                    return;
-                }
-                let state = this.state.clone();
-                this.save_task = Some(cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
-                    let _ = state.update(cx, |s, _| {
-                        s.settings.cast_bar_origin = Some(origin);
-                        s.settings.save();
-                    });
-                }));
-            }),
+            crate::overlay::remember_origin(&state, |s| Some(&mut s.cast_bar_origin), window, cx),
         ];
-        Self { state, save_task: None, _subscriptions: subscriptions }
+        Self { state, _subscriptions: subscriptions }
     }
 }
 

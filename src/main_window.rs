@@ -730,15 +730,8 @@ impl MainWindow {
                 ),
             )
             .child(
-                div()
-                    .id(("remove", i))
-                    .px_1()
-                    .rounded_sm()
-                    .cursor_pointer()
+                crate::overlay::close_button(("remove", i), theme)
                     .text_xs()
-                    .text_color(theme.secondary)
-                    .hover(move |s| s.bg(theme.hover))
-                    .child("✕")
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::ui::Tooltip {
                             text: "Stop tracking this character".into(),

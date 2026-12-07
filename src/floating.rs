@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Entity, FontWeight, MouseButton,
-    MouseExitEvent, MouseMoveEvent, Pixels, Render,
-    Rgba, SharedString, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
-    WindowOptions, div, point, prelude::*, pulsating_between, px, size, svg,
+    MouseExitEvent, MouseMoveEvent, Render,
+    Rgba, SharedString, Subscription, Window, WindowControlArea, div, point, prelude::*, pulsating_between, px, size, svg,
 };
 
 use crate::core::status::{HealthStatus, compact_food_status, compact_health_status, food_rgb, health_rgb, stamina_rgb};
@@ -47,7 +46,7 @@ const MARGIN: f32 = 16.0;
 /// launch).
 pub fn toggle(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
     if let Some(handle) = state.read(cx).floating.get(user_id).copied() {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        crate::overlay::close(handle, cx);
         set_open(state, user_id, false, cx);
         return;
     }
@@ -58,7 +57,7 @@ pub fn toggle(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
 /// character is being removed).
 pub fn close(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
     if let Some(handle) = state.read(cx).floating.get(user_id).copied() {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        crate::overlay::close(handle, cx);
     }
 }
 
@@ -66,7 +65,6 @@ fn set_open(state: &Entity<AppState>, user_id: &str, open: bool, cx: &mut App) {
     state.update(cx, |s, cx| {
         if !open {
             s.floating.remove(user_id);
-            s.floating_size.remove(user_id);
         }
         if let Some(c) = s.settings.character_mut(user_id)
             && c.floating_window != open
@@ -99,61 +97,31 @@ pub fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
         let c = s.settings.character(user_id);
         (c.and_then(|c| c.floating_origin), index, c.is_some_and(|c| c.floating_compact))
     };
-    let origin = match saved {
-        Some((x, y)) if on_some_display(point(px(x), px(y)), cx) => point(px(x), px(y)),
-        // Default: top-right corner of the main display, below the menu
-        // bar; one column further left per character so they don't stack.
-        _ => match cx.primary_display().map(|d| d.bounds()) {
-            Some(screen) => point(screen.right() - px((WIDTH + MARGIN) * (index as f32 + 1.0)), screen.top() + px(40.0)),
-            None => point(px(100.0), px(100.0)),
-        },
-    };
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds {
-            origin,
-            size: size(px(width(compact)), px(INITIAL_HEIGHT)),
-        }))),
-        titlebar: None,
-        // Never take focus from the game.
-        focus: false,
-        show: true,
-        // macOS: a non-activating panel at popup level, on all Spaces and
-        // next to fullscreen apps. Windows: made topmost below.
-        kind: WindowKind::PopUp,
-        is_movable: true,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("bitcraft-tracker".into()),
-        ..Default::default()
-    };
+    // Default: top-right corner of the main display, below the menu bar;
+    // one column further left per character so they don't stack.
+    let origin = crate::overlay::origin(
+        saved,
+        |screen| point(screen.right() - px((WIDTH + MARGIN) * (index as f32 + 1.0)), screen.top() + px(40.0)),
+        cx,
+    );
+    let bounds = Bounds { origin, size: size(px(width(compact)), px(INITIAL_HEIGHT)) };
     let st = state.clone();
     let id = user_id.to_string();
-    match cx.open_window(options, move |window, cx| {
-        crate::platform::make_overlay(window);
-        cx.new(|cx| FloatingWindow::new(st, id, window, cx))
-    }) {
-        Ok(handle) => {
-            state.update(cx, |s, _| {
-                s.floating.insert(user_id.to_string(), handle);
-            });
-            set_open(state, user_id, true, cx);
-        }
-        Err(e) => eprintln!("failed to open floating window: {e}"),
+    if let Some(handle) =
+        crate::overlay::open(bounds, "floating window", cx, move |window, cx| cx.new(|cx| FloatingWindow::new(st, id, window, cx)))
+    {
+        state.update(cx, |s, _| {
+            s.floating.insert(user_id.to_string(), handle);
+        });
+        set_open(state, user_id, true, cx);
     }
-}
-
-/// A saved position on a display that's gone (unplugged monitor) would put
-/// the window off screen.
-fn on_some_display(p: gpui::Point<Pixels>, cx: &App) -> bool {
-    cx.displays().iter().any(|d| d.bounds().contains(&p))
 }
 
 pub struct FloatingWindow {
     state: Entity<AppState>,
     /// The character it shows.
     user_id: String,
-    save_task: Option<Task<()>>,
+    fit: crate::overlay::Fit,
     /// Mouse over the card: the compact layout shows its buttons.
     hovered: bool,
     _subscriptions: Vec<Subscription>,
@@ -163,44 +131,18 @@ impl FloatingWindow {
     fn new(state: Entity<AppState>, user_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            // Remember where the user moved it (debounced: a drag sends
-            // many updates).
-            cx.observe_window_bounds(window, |this, window, cx| {
-                let origin = window.bounds().origin;
-                let origin = (f32::from(origin.x), f32::from(origin.y));
-                let saved = this.state.read(cx).settings.character(&this.user_id).and_then(|c| c.floating_origin);
-                if saved == Some(origin) {
-                    return;
-                }
-                let state = this.state.clone();
-                let user_id = this.user_id.clone();
-                this.save_task = Some(cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
-                    let _ = state.update(cx, |s, _| {
-                        if let Some(c) = s.settings.character_mut(&user_id) {
-                            c.floating_origin = Some(origin);
-                            s.settings.save();
-                        }
-                    });
-                }));
-            }),
+            crate::overlay::remember_origin(
+                &state,
+                {
+                    let id = user_id.clone();
+                    move |s| s.character_mut(&id).map(|c| &mut c.floating_origin)
+                },
+                window,
+                cx,
+            ),
         ];
-        Self { state, user_id, save_task: None, hovered: false, _subscriptions: subscriptions }
+        Self { state, user_id, fit: Default::default(), hovered: false, _subscriptions: subscriptions }
     }
-}
-
-/// Resize the window to the card's height and the layout's width,
-/// keeping its top-left corner.
-fn fit(state: &Entity<AppState>, user_id: &str, width: Pixels, height: Pixels, window: &mut Window, cx: &mut App) {
-    let wanted = size(width, height.ceil());
-    let current = state.read(cx).floating_size.get(user_id).copied().unwrap_or(window.bounds().size);
-    if (wanted.height - current.height).abs() < px(1.0) && (wanted.width - current.width).abs() < px(1.0) {
-        return;
-    }
-    state.update(cx, |s, _| {
-        s.floating_size.insert(user_id.to_string(), wanted);
-    });
-    crate::platform::resize_keeping_top_left(window, wanted, cx);
 }
 
 /// Small icon button (compact toggle). Doesn't start a window drag.
@@ -243,16 +185,7 @@ impl Render for FloatingWindow {
         );
         let close_state = self.state.clone();
         let close_id = self.user_id.clone();
-        let close = div()
-            .id("close")
-            .px_1()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_color(theme.secondary)
-            .hover(move |s| s.bg(theme.hover))
-            .child("✕")
-            // Don't start a window drag from the close button.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let close = crate::overlay::close_button("close", theme)
             // Close through the handler's own window: `toggle` goes
             // through the window handle, which can't be updated
             // while this window is already being updated (the
@@ -286,9 +219,6 @@ impl Render for FloatingWindow {
             normal_body(m, header, &shown, theme)
         };
 
-        let fit_state = self.state.clone();
-        let fit_id = self.user_id.clone();
-        let fit_width = px(width(compact));
         let this = cx.entity().downgrade();
         // Hover tracking for the compact buttons. Not `on_hover`: GPUI
         // clears that only on a mouse move, and leaving the window sends
@@ -321,34 +251,11 @@ impl Render for FloatingWindow {
         )
         .absolute()
         .size_0();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .on_children_prepainted(move |bounds, window, cx| {
-                if let Some(card) = bounds.first() {
-                    fit(&fit_state, &fit_id, fit_width, card.size.height, window, cx);
-                }
-            })
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .when(compact, |d| d.gap_1p5().p_2p5())
-                    .when(!compact, |d| d.gap_2().p_3())
-                    .bg(theme.bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded_lg()
-                    .text_size(px(12.0))
-                    .text_color(theme.text)
-                    .cursor_move()
-                    // Drag anywhere to move (macOS / Linux).
-                    .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
-                    .children(body),
-            )
+        let card = crate::overlay::card(theme)
+            .when(compact, |d| d.gap_1p5().p_2p5())
+            .when(!compact, |d| d.gap_2().p_3())
+            .children(body);
+        crate::overlay::sized_to_card(card, self.fit.width(width(compact)))
             .child(hover_tracker)
             .into_any_element()
     }

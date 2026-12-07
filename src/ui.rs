@@ -20,11 +20,10 @@ use crate::core::dungeons;
 use crate::core::placeables::Category;
 use crate::core::dungeons::Dungeon;
 use crate::core::types::{Gather, PlayerSummary};
-use crate::model::{Model, NotificationKind};
+use crate::model::{AlertKind, Model};
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
 use crate::settings::{CharacterSettings, Settings};
-use crate::sound::Sound;
 use crate::tray::Tray;
 
 pub const PANEL_WIDTH: f32 = 320.0;
@@ -86,8 +85,6 @@ pub struct AppState {
     pub main: Option<WindowHandle<crate::main_window::MainWindow>>,
     /// Open floating windows by user id (`crate::floating`).
     pub floating: HashMap<String, WindowHandle<crate::floating::FloatingWindow>>,
-    /// Size each floating window was last set to (`floating::fit`).
-    pub floating_size: HashMap<String, gpui::Size<Pixels>>,
     /// Open prospecting windows by user id (`crate::prospect_window`).
     pub prospect_windows: HashMap<String, crate::prospect_window::Handle>,
     /// Search (trail id) whose prospecting window the user closed, by
@@ -156,7 +153,6 @@ impl AppState {
             popup_character: None,
             main: None,
             floating: HashMap::new(),
-            floating_size: HashMap::new(),
             prospect_windows: HashMap::new(),
             prospect_dismissed: HashMap::new(),
             dps_windows: HashMap::new(),
@@ -254,10 +250,6 @@ impl AppState {
     /// (unless the character is muted), tray; save usernames the relay
     /// reported and finished prospecting times.
     fn flush(&mut self) {
-        let prefs = self.settings.sounds.clone();
-        let fish_alerts = self.settings.escaped_fish.clone();
-        let drop_alerts = self.settings.drops.clone();
-        let silent: Vec<Category> = Category::ALL.into_iter().filter(|c| !self.settings.notifies(*c)).collect();
         let mut settings_changed = false;
         let now = crate::core::types::now();
         self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
@@ -278,69 +270,23 @@ impl AppState {
                     settings_changed = true;
                 }
             }
-            let character = self.settings.characters.iter_mut().find(|c| c.user_id == m.user_id);
-            let muted = character.as_ref().is_some_and(|c| c.muted);
-            for n in m.take_notifications() {
-                match n.kind {
-                    NotificationKind::Always => {}
-                    // Per rarity it awards: notification and sound.
-                    NotificationKind::EscapedFish(reward) => {
-                        if !fish_alerts.enabled(reward) {
-                            continue;
-                        }
-                        if !muted {
-                            crate::sound::play(Sound::EscapedFish, prefs.volume);
-                        }
-                    }
-                    // Per kind: notification and sound.
-                    NotificationKind::Drop(kind) => {
-                        if !drop_alerts.enabled(kind) {
-                            continue;
-                        }
-                        if !muted && drop_alerts.sounds(kind) {
-                            let sound = if kind.alerts_on_expiry() { Sound::LureExpired } else { Sound::Drop };
-                            crate::sound::play(sound, prefs.volume);
-                        }
-                    }
-                    // Switched per floating window section (main window).
-                    NotificationKind::Section(section) => {
-                        if silent.contains(&section) {
-                            continue;
-                        }
-                    }
-                    // Once for every character near it.
-                    NotificationKind::DungeonRespawned(ref id) => {
-                        if self.dungeon_alerts.insert(id.clone(), now).is_some() {
-                            continue;
-                        }
-                        // Always with its alert (user request: range Off
-                        // = no alert, no sound).
-                        if !muted {
-                            crate::sound::play(Sound::DungeonRespawned, prefs.volume);
-                        }
-                    }
+            let muted = self.settings.character(&m.user_id).is_some_and(|c| c.muted);
+            for alert in m.take_alerts() {
+                // Once for every character near it.
+                if let AlertKind::DungeonRespawned(id) = &alert.kind
+                    && self.dungeon_alerts.insert(id.clone(), now).is_some()
+                {
+                    continue;
                 }
-                notifier::notify(n.title, n.body);
-            }
-            for sound in m.take_sounds() {
-                let enabled = match sound {
-                    Sound::CraftFinished => prefs.craft_finished,
-                    Sound::OutOfFood => prefs.out_of_food,
-                    Sound::IdleFull => prefs.idle_full,
-                    Sound::ResourceDepleted => prefs.resource_depleted,
-                    Sound::TradeRequest => prefs.trade_request,
-                    Sound::ProspectSpot => prefs.prospect_spot,
-                    Sound::ProspectFound => prefs.prospect_found,
-                    Sound::BossWeakness => prefs.boss_weakness,
-                    Sound::BossRoom => prefs.boss_room,
-                    // Played with their notifications (above).
-                    Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
-                };
-                if enabled && !muted {
-                    crate::sound::play(sound, prefs.volume);
+                let (show, sound) = alert.kind.allowed(&self.settings, alert.sound);
+                if let Some(s) = alert.sound.filter(|_| sound && !muted) {
+                    crate::sound::play(s, self.settings.sounds.volume);
+                }
+                if let Some((title, body)) = alert.notification.filter(|_| show) {
+                    notifier::notify(title, body);
                 }
             }
-            if let Some(c) = character
+            if let Some(c) = self.settings.character_mut(&m.user_id)
                 && m.username.is_some()
                 && c.username != m.username
             {
@@ -445,7 +391,6 @@ impl AppState {
         self.settings.characters.retain(|c| c.user_id != user_id);
         self.settings.save();
         self.floating.remove(user_id);
-        self.floating_size.remove(user_id);
         if self.popup_character.as_deref() == Some(user_id) {
             self.popup_character = None;
         }

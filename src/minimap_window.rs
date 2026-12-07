@@ -9,7 +9,7 @@
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Entity, MouseButton, PathBuilder, Pixels, Point, Render, Rgba, Subscription,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, canvas,
+    Window, WindowControlArea, WindowHandle, canvas,
     div, point, prelude::*, px, rgb, rgba, size,
 };
 
@@ -61,33 +61,18 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
         return;
     }
     if let Some((_, handle)) = state.update(cx, |s, _| s.minimap_window.take()) {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        crate::overlay::close(handle, cx);
     }
     if let Some(user_id) = wanted {
         let (center, radius) = placement(state.read(cx), cx);
         let unlocked = state.read(cx).minimap_unlocked;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(frame(center, radius)))),
-            titlebar: None,
-            focus: false,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: true,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            app_id: Some("bitcraft-tracker".into()),
-            ..Default::default()
-        };
         let st = state.clone();
         let id = user_id.clone();
-        match cx.open_window(options, move |window, cx| {
-            crate::platform::make_overlay(window);
+        if let Some(handle) = crate::overlay::open(frame(center, radius), "minimap overlay", cx, move |window, cx| {
             crate::platform::set_click_through(window, !unlocked);
             cx.new(|cx| MinimapWindow::new(st, id, window, cx))
         }) {
-            Ok(handle) => state.update(cx, |s, _| s.minimap_window = Some((user_id, handle))),
-            Err(e) => eprintln!("failed to open the minimap overlay: {e}"),
+            state.update(cx, |s, _| s.minimap_window = Some((user_id, handle)));
         }
     }
 }

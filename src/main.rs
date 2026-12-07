@@ -16,6 +16,7 @@ mod main_window;
 mod model;
 mod net;
 mod notifier;
+mod overlay;
 mod platform;
 mod settings;
 mod sound;

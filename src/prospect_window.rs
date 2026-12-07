@@ -7,15 +7,11 @@
 //! search ends; ✕ hides it for the rest of that search. Movable; position
 //! saved per character.
 
-use std::cell::Cell;
 use std::f64::consts::{FRAC_PI_2, PI};
-use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Entity, FontWeight, MouseButton, PathBuilder, Pixels, Point, Render,
-    Rgba, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle,
-    WindowKind, WindowOptions, canvas, div, point, prelude::*, px, rgb, size,
+    Rgba, Subscription, Window, WindowControlArea, WindowHandle, canvas, div, point, prelude::*, px, rgb, size,
 };
 
 use crate::core::prospecting::{Area, FIND_RADIUS, Prospect};
@@ -40,33 +36,16 @@ pub type Handle = WindowHandle<ProspectWindow>;
 /// prospecting (setting on, not dismissed for this search), closed
 /// otherwise or once the character is gone.
 pub fn sync(state: &Entity<AppState>, cx: &mut App) {
-    let (to_open, to_close) = {
-        let s = state.read(cx);
-        let mut to_open = Vec::new();
-        let mut to_close = Vec::new();
-        for m in &s.characters {
-            let trail = m.prospecting().map(|p| p.trail.clone());
-            let wanted = s.settings.prospect_window
-                && trail.as_ref().is_some_and(|t| s.prospect_dismissed.get(&m.user_id) != Some(t));
-            let open = s.prospect_windows.contains_key(&m.user_id);
-            if wanted && !open {
-                to_open.push(m.user_id.clone());
-            } else if !wanted && open {
-                to_close.push(m.user_id.clone());
-            }
-        }
-        to_close.extend(s.prospect_windows.keys().filter(|id| s.character(id).is_none()).cloned());
-        (to_open, to_close)
-    };
-    for user_id in to_close {
-        let handle = state.update(cx, |s, _| s.prospect_windows.remove(&user_id));
-        if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-    }
-    for user_id in to_open {
-        open(state, &user_id, cx);
-    }
+    crate::overlay::sync_per_character(
+        state,
+        cx,
+        |s| &mut s.prospect_windows,
+        |s, m, _| {
+            s.settings.prospect_window
+                && m.prospecting().is_some_and(|p| s.prospect_dismissed.get(&m.user_id) != Some(&p.trail))
+        },
+        open,
+    );
 }
 
 fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
@@ -75,54 +54,33 @@ fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
         let index = s.settings.characters.iter().position(|c| c.user_id == user_id).unwrap_or(0);
         (s.settings.character(user_id).and_then(|c| c.prospect_origin), index, s.settings.characters.len())
     };
-    let origin = match saved {
-        Some((x, y)) if cx.displays().iter().any(|d| d.bounds().contains(&point(px(x), px(y)))) => point(px(x), px(y)),
-        // Default: top right, left of the floating windows' default spots.
-        _ => match cx.primary_display().map(|d| d.bounds()) {
-            Some(screen) => point(
+    // Default: top right, left of the floating windows' default spots.
+    let origin = crate::overlay::origin(
+        saved,
+        |screen| {
+            point(
                 screen.right() - px((260.0 + MARGIN) * count as f32 + (WIDTH + MARGIN) * (index as f32 + 1.0)),
                 screen.top() + px(40.0),
-            ),
-            None => point(px(100.0), px(100.0)),
+            )
         },
-    };
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(Bounds {
-            origin,
-            size: size(px(WIDTH), px(320.0)),
-        }))),
-        titlebar: None,
-        // Never take focus from the game; on top like the floating window.
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: true,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("bitcraft-tracker".into()),
-        ..Default::default()
-    };
+        cx,
+    );
+    let bounds = Bounds { origin, size: size(px(WIDTH), px(320.0)) };
     let st = state.clone();
     let id = user_id.to_string();
-    match cx.open_window(options, move |window, cx| {
-        crate::platform::make_overlay(window);
-        cx.new(|cx| ProspectWindow::new(st, id, window, cx))
-    }) {
-        Ok(handle) => state.update(cx, |s, _| {
+    if let Some(handle) =
+        crate::overlay::open(bounds, "prospecting window", cx, move |window, cx| cx.new(|cx| ProspectWindow::new(st, id, window, cx)))
+    {
+        state.update(cx, |s, _| {
             s.prospect_windows.insert(user_id.to_string(), handle);
-        }),
-        Err(e) => eprintln!("failed to open prospecting window: {e}"),
+        });
     }
 }
 
 pub struct ProspectWindow {
     state: Entity<AppState>,
     user_id: String,
-    save_task: Option<Task<()>>,
-    /// Size last fitted to the content (avoids resize loops); shared with
-    /// the prepaint callback, which can't update this view.
-    fitted: Rc<Cell<Option<gpui::Size<Pixels>>>>,
+    fit: crate::overlay::Fit,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,28 +88,17 @@ impl ProspectWindow {
     fn new(state: Entity<AppState>, user_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
-            // Remember where the user moved it (debounced).
-            cx.observe_window_bounds(window, |this, window, cx| {
-                let origin = window.bounds().origin;
-                let origin = (f32::from(origin.x), f32::from(origin.y));
-                let saved = this.state.read(cx).settings.character(&this.user_id).and_then(|c| c.prospect_origin);
-                if saved == Some(origin) {
-                    return;
-                }
-                let state = this.state.clone();
-                let user_id = this.user_id.clone();
-                this.save_task = Some(cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
-                    let _ = state.update(cx, |s, _| {
-                        if let Some(c) = s.settings.character_mut(&user_id) {
-                            c.prospect_origin = Some(origin);
-                            s.settings.save();
-                        }
-                    });
-                }));
-            }),
+            crate::overlay::remember_origin(
+                &state,
+                {
+                    let id = user_id.clone();
+                    move |s| s.character_mut(&id).map(|c| &mut c.prospect_origin)
+                },
+                window,
+                cx,
+            ),
         ];
-        Self { state, user_id, save_task: None, fitted: Rc::default(), _subscriptions: subscriptions }
+        Self { state, user_id, fit: Default::default(), _subscriptions: subscriptions }
     }
 }
 
@@ -171,15 +118,7 @@ impl Render for ProspectWindow {
         let close_state = self.state.clone();
         let close_id = self.user_id.clone();
         let trail = p.trail.clone();
-        let close = div()
-            .id("close")
-            .px_1()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_color(theme.secondary)
-            .hover(move |s| s.bg(theme.hover))
-            .child("✕")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let close = crate::overlay::close_button("close", theme)
             // Hidden for the rest of this search; the next one opens it.
             .on_click(move |_, window, cx| {
                 window.remove_window();
@@ -209,56 +148,27 @@ impl Render for ProspectWindow {
                     .child(p.target_string().unwrap_or_else(|| "Ping to locate".into())),
             );
 
-        let fitted = self.fitted.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .on_children_prepainted(move |bounds, window, cx| {
-                let Some(card) = bounds.first() else { return };
-                let wanted = size(px(WIDTH), card.size.height.ceil());
-                let current = fitted.get().unwrap_or(window.bounds().size);
-                if (wanted.height - current.height).abs() < px(1.0) {
-                    return;
-                }
-                fitted.set(Some(wanted));
-                crate::platform::resize_keeping_top_left(window, wanted, cx);
+        let card = crate::overlay::card(theme)
+            .gap_1()
+            .p(px(PADDING))
+            .child(header)
+            .child(distance_row)
+            .when(state.settings.prospect_timer, |d| {
+                let elapsed = m.prospect_timer.elapsed(&p.trail, crate::core::types::now());
+                let times = state.settings.prospect_times.get(&p.name).map(Vec::as_slice).unwrap_or(&[]);
+                d.child(timer_row(&self.state, &p, elapsed, times, theme))
             })
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p(px(PADDING))
-                    .bg(theme.bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded_lg()
-                    .text_size(px(12.0))
-                    .text_color(theme.text)
-                    .cursor_move()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
-                    .child(header)
-                    .child(distance_row)
-                    .when(state.settings.prospect_timer, |d| {
-                        let elapsed = m.prospect_timer.elapsed(&p.trail, crate::core::types::now());
-                        let times = state.settings.prospect_times.get(&p.name).map(Vec::as_slice).unwrap_or(&[]);
-                        d.child(timer_row(&self.state, &p, elapsed, times, theme))
-                    })
-                    .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
-                    .when(state.settings.minimap_overlay, |d| {
-                        d.child(minimap_controls(
-                            &self.state,
-                            state.minimap_unlocked,
-                            state.minimap_calibration.is_some(),
-                            state.settings.minimap_scale.is_some(),
-                            theme,
-                        ))
-                    }),
-            )
-            .into_any_element()
+            .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
+            .when(state.settings.minimap_overlay, |d| {
+                d.child(minimap_controls(
+                    &self.state,
+                    state.minimap_unlocked,
+                    state.minimap_calibration.is_some(),
+                    state.settings.minimap_scale.is_some(),
+                    theme,
+                ))
+            });
+        crate::overlay::sized_to_card(card, self.fit.width(WIDTH)).into_any_element()
     }
 }
 
