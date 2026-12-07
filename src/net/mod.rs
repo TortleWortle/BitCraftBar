@@ -129,6 +129,9 @@ pub enum Outgoing {
     SearchResults { query: String, result: Result<Vec<PlayerSummary>, String> },
     /// A GitHub release newer than this build (update check).
     UpdateAvailable(api::Release),
+    /// Answer to `Command::CheckUpdates`: the newer release, None when
+    /// up to date, or the error.
+    UpdateChecked(Result<Option<api::Release>, String>),
 }
 
 pub enum Command {
@@ -137,6 +140,8 @@ pub enum Command {
     /// Stop tracking a character (closes its relay feeds).
     Untrack(String),
     Search(String),
+    /// Look for a new release now (main window "Check for updates").
+    CheckUpdates,
 }
 
 /// How often to re-read the relay's region list (`/health`); regions are
@@ -180,6 +185,12 @@ async fn manager(mut commands: mpsc::UnboundedReceiver<Command>, out: async_chan
             Command::Untrack(user) => {
                 tracked.remove(&user);
             }
+            Command::CheckUpdates => {
+                let out = out.clone();
+                tokio::spawn(async move {
+                    let _ = out.send(Outgoing::UpdateChecked(newer_release().await)).await;
+                });
+            }
             Command::Search(query) => {
                 let out = out.clone();
                 tokio::spawn(async move {
@@ -195,11 +206,11 @@ async fn manager(mut commands: mpsc::UnboundedReceiver<Command>, out: async_chan
 /// Errors (offline, no releases yet, rate limit) are ignored.
 async fn check_updates(out: async_channel::Sender<Outgoing>) {
     loop {
-        match api::latest_release().await {
-            Ok(release) if crate::core::version::is_newer(&release.tag_name, env!("CARGO_PKG_VERSION")) => {
+        match newer_release().await {
+            Ok(Some(release)) => {
                 let _ = out.send(Outgoing::UpdateAvailable(release)).await;
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(e) => {
                 if std::env::var_os("BITCRAFT_DEBUG").is_some() {
                     eprintln!("update check: {e}");
@@ -208,6 +219,12 @@ async fn check_updates(out: async_channel::Sender<Outgoing>) {
         }
         tokio::time::sleep(UPDATE_CHECK_INTERVAL).await;
     }
+}
+
+/// The latest GitHub release if it's newer than this build.
+async fn newer_release() -> Result<Option<api::Release>, String> {
+    let release = api::latest_release().await.map_err(|e| e.to_string())?;
+    Ok(crate::core::version::is_newer(&release.tag_name, env!("CARGO_PKG_VERSION")).then_some(release))
 }
 
 /// Follows one character: the relay hub, fed with the regions the relay

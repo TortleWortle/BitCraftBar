@@ -12,3 +12,5 @@ Monochrome SVGs, drawn by GPUI as masks in the current text color
   shapes (favorite, restaurant, close_fullscreen, open_in_full; Apache 2.0).
 - `money_bag.svg`: Material Symbols Rounded `money_bag` (filled; Apache
   2.0).
+- `speaker.svg`, `speaker_muted.svg`: Lucide `volume-2` / `volume-x`
+  shapes (ISC), stroked; the main window's tracker cards.

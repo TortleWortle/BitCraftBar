@@ -116,10 +116,21 @@ pub struct AppState {
     search_task: Option<Task<()>>,
     /// Newer GitHub release, shown in the popup.
     pub update: Option<crate::net::api::Release>,
+    /// The main window's "Check for updates" (user request).
+    pub update_check: UpdateCheck,
     /// Dungeon respawn alerts already shown (dungeon id → when), so
     /// several characters near the same dungeon show it once.
     dungeon_alerts: HashMap<String, f64>,
     last_debug_line: Option<String>,
+}
+
+/// State of a manual update check (main window).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCheck {
+    Idle,
+    Checking,
+    UpToDate,
+    Failed,
 }
 
 /// The character the tray shows (user choice): the worst status, ties go
@@ -161,6 +172,7 @@ impl AppState {
             search_error: None,
             search_task: None,
             update: None,
+            update_check: UpdateCheck::Idle,
             dungeon_alerts: HashMap::new(),
             last_debug_line: None,
         };
@@ -209,6 +221,21 @@ impl AppState {
                 }
             }
             Outgoing::UpdateAvailable(release) => self.update = Some(release),
+            Outgoing::UpdateChecked(result) => {
+                self.update_check = match result {
+                    Ok(Some(release)) => {
+                        self.update = Some(release);
+                        UpdateCheck::Idle
+                    }
+                    Ok(None) => UpdateCheck::UpToDate,
+                    Err(e) => {
+                        if std::env::var_os("BITCRAFT_DEBUG").is_some() {
+                            eprintln!("update check: {e}");
+                        }
+                        UpdateCheck::Failed
+                    }
+                }
+            }
         }
         self.flush();
         cx.notify();
@@ -389,6 +416,16 @@ impl AppState {
 
     /// Stop tracking a character (its floating window is closed by the
     /// caller, `main_window`).
+    /// Ask GitHub for a newer release now; the answer comes back as
+    /// `Outgoing::UpdateChecked`.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_check != UpdateCheck::Checking {
+            self.update_check = UpdateCheck::Checking;
+            let _ = self.net.send(Command::CheckUpdates);
+            cx.notify();
+        }
+    }
+
     pub fn remove_character(&mut self, user_id: &str, cx: &mut Context<Self>) {
         self.characters.retain(|m| m.user_id != user_id);
         self.settings.characters.retain(|c| c.user_id != user_id);
@@ -554,6 +591,10 @@ pub(crate) struct Theme {
     pub border: Rgba,
     pub track: Rgba,
     pub hover: Rgba,
+    /// Main window sidebar background.
+    pub sidebar: Rgba,
+    /// Selected sidebar item; hover of buttons on a hover-colored surface.
+    pub selected: Rgba,
 }
 
 impl Theme {
@@ -566,6 +607,8 @@ impl Theme {
                 border: rgb(0x3a3a3c),
                 track: rgb(0x3a3a3c),
                 hover: rgb(0x343438),
+                sidebar: rgb(0x1c1c1e),
+                selected: rgb(0x3a3a3e),
             },
             _ => Self {
                 bg: rgb(0xf7f7f7),
@@ -574,6 +617,8 @@ impl Theme {
                 border: rgb(0xd8d8dc),
                 track: rgb(0xe0e0e4),
                 hover: rgb(0xeaeaee),
+                sidebar: rgb(0xececef),
+                selected: rgb(0xdcdce0),
             },
         }
     }

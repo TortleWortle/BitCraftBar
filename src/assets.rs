@@ -17,6 +17,8 @@ const FILES: &[(&str, &[u8])] = icons![
     "icons/money_bag.svg",
     "icons/compact.svg",
     "icons/expand.svg",
+    "icons/speaker.svg",
+    "icons/speaker_muted.svg",
     "icons/skills/2.svg",
     "icons/skills/3.svg",
     "icons/skills/4.svg",

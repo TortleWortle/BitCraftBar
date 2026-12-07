@@ -212,34 +212,53 @@ loading. No notification or sound. Data: relay `closed_listing_state`
 **DPS meter**: see DPS meter.
 
 **Main window** (`src/main_window.rs`, user request: replaced the
-invisible keepalive window): a normal titled window (680×760, room for two
-cards side by side; resizable, scrolls) with "Characters" + *Add
-character* (search), a **grid of character cards**, the **sound
-settings**, the **Sections** table (see Placeables: per section a
-*Show* and a *Notify* checkbox), the **Prospecting** checkboxes
-(window on/off, map turns with the character, minimap overlay, search
-timer; see
-Prospecting), the **DPS meter** and **boss cast bar** checkboxes and
-the **T7 boss room alert** player count (see DPS meter, Notifications),
-the
-**escaped fish** alert toggles (see
-Notifications), the
-**nearby dungeons range** (Off, 250, 500, **1,000** (default), 2,500,
-5,000 small hex tiles, or **Global**; `dungeons::RANGES`, saved as
-`dungeon_range`, Global = `u32::MAX`; user asked for "a good default":
-1,000 covers the dungeon you're at plus its nearest neighbors, region
-14's entrances are ~800–3,000 tiles apart; Global (user request) = every
-dungeon in every mirrored region, also without a known position; Off
-hides the list and stops the alerts), the dungeon **tier filter** (user
-request; a checkbox per tier seen so far, plus hidden ones so they can
-come back, `AppState::dungeon_tiers`; unchecked tiers are left out of
-every list and alert; saved as `dungeon_hidden_tiers` so new tiers show;
-unknown tier always shows; `DungeonFilter`) and the respawn **alert lead
-time** (When it opens, 5s / **10s** (default) / 15s before;
-`dungeons::LEADS`, saved as `dungeon_alert_lead`; user request: "alert
-5-10 seconds before the dungeon opens"), the *Update available* row and
-Quit.
-**Character card** (300px, wraps; user request): the floating window's
+invisible keepalive window; layout from the user's canvas design "Main
+window (settings) · 680 V2", which replaced one long scrolling page): a
+normal titled window (680×760, resizable) with a **sidebar** (160px:
+General, Accounts, Prospecting, Dungeons, Fishing; the *Update
+available* row, or **Check for updates** while none is known (user
+request; see Releases, Update check), and Quit at its bottom) and the selected **page** on the
+right (scrolls), with the app version (`v0.1.3`, small, gray) fixed in
+its bottom-right corner on every page (user request). Opens on General. Switching pages cancels the
+character search.
+- **General**: *Sounds* (craft finished, out of food, idle, resource
+  depleted, trade request; volume as 20 segments, *Test*) and
+  **Trackers**: a grid of small cards, 3 per row, in two groups
+  (user request): *General* (Crafts, Passive) and *Professions*
+  (Plants, Trees, Fishing, Animals, Traps, Other). Clicking a card
+  shows / hides that section (green outline when shown, grayed when
+  hidden); the speaker in its top-right corner turns its notifications
+  on / off (see Placeables, Settings). The design left out Sifters and
+  Surveyors; the **Other** card switches them together with Other
+  (they're other placeables too). Hover = what's in it.
+- **Accounts**: "Accounts" + *Add character* (search) and the
+  **character cards**, one per row (see below).
+- **Prospecting**: *Display*: Enabled (the prospecting window), map
+  turns with the character, minimap overlay (note: set the game's
+  minimap to Locked, user request), step timing (search timer); *Sounds*:
+  on the spot, step found. See Prospecting.
+- **Dungeons**: *Nearby dungeons*: **range** (Off, 250, 500,
+  **1,000** (default), 2,500, 5,000 small hex tiles, or **Global**;
+  `dungeons::RANGES`, saved as `dungeon_range`, Global = `u32::MAX`;
+  user asked for "a good default": 1,000 covers the dungeon you're at
+  plus its nearest neighbors, region 14's entrances are ~800–3,000 tiles
+  apart; Global (user request) = every dungeon in every mirrored region,
+  also without a known position; Off hides the list and stops the
+  alerts), **tier filter** (user request; a checkbox per tier seen so
+  far, plus hidden ones so they can come back, `AppState::dungeon_tiers`;
+  unchecked tiers are left out of every list and alert; saved as
+  `dungeon_hidden_tiers` so new tiers show; unknown tier always shows;
+  `DungeonFilter`) and the respawn **alert lead time** (When it opens,
+  5s / **10s** (default) / 15s before; `dungeons::LEADS`, saved as
+  `dungeon_alert_lead`; user request: "alert 5-10 seconds before the
+  dungeon opens"); *Sounds*: dungeon respawned, T7 boss defenseless, T7
+  boss room (not in the design, kept); *DPS meter*: show the meter, show
+  the cast bar (note: only the defenseless phase in the T7 dungeon, user
+  request), the **T7 boss room alert** player count (not in the design,
+  kept). The DPS meter's acknowledgement note (the user's wording) was
+  dropped in the design. See DPS meter, Notifications.
+- **Fishing**: the **escaped fish** alert toggles (see Notifications).
+**Character card** (full width of the Accounts page; user request): the floating window's
 content (status line with current craft / gather target, stamina /
 health / food bars, a badge row per shown section) plus **total
 XP** and **every craft's progress** (name, Paused/Done, percent, bar,
@@ -433,7 +452,7 @@ animals and animal traps ("Sagi Bird"), else the thing ("Lobster Trap",
 "Ready to chop".
 
 **Shown**: the floating windows (both layouts) and the main window
-cards show every section switched on in *Sections*; Plants, Crafts and
+cards show every section switched on in *Trackers*; Plants, Crafts and
 Passive always (empty: "None" / "–"), the placeable ones only while the
 character has any. Not in the popup or the tray label (not asked for).
 Surveyors are titled **"Schol"** there (`Category::short_label`; user:
@@ -457,8 +476,9 @@ thirsty alerts again. Switched with the Animals *Notify* checkbox. Other
 needs (empty trap, uncharged surveyor, sick rice) don't notify; add a
 category to `alerts_needs` to change that.
 
-**Settings** (main window *Sections*): per section *Show* (floating
-windows + cards) and *Notify* (its finished / ready notifications:
+**Settings** (main window *General*, *Trackers* cards): per section
+*Show* (click the card; floating windows + cards) and *Notify* (its
+speaker; its finished / ready notifications:
 craft finished, passive craft finished, plants grown, the placeable
 ones, animals needing care; `NotificationKind::Section`, filtered in
 `AppState::flush`). Saved
@@ -510,7 +530,7 @@ User request: "show the estimated location" of the next prospecting step.
   "Argent Ore", "Search for the Ancient Cargo Hold" → "Ancient Cargo
   Hold", "Magnetic Search for Umbracite" → "Umbracite".
 - No notification (not asked for).
-- **Sound cues** (user request; main window *Sounds*, off by default
+- **Sound cues** (user request; main window *Prospecting* page *Sounds*, off by default
   like the others, muted per character like the others;
   `prospecting::Cues`, tested): **on the spot** = the player comes
   within 6 tiles of the estimate (where the window says "here"; a ping
@@ -535,7 +555,7 @@ min, online; unlike the floating window's row it doesn't care about
 gathering in between) and closes when that ends (`prospect_window::sync`,
 on the 1s tick). ✕ hides it for the rest of that search
 (`AppState::prospect_dismissed`, by trail id). Setting: main window
-*Prospecting* checkbox (`prospect_window`, default **off**, user
+*Prospecting* page, *Enabled* (`prospect_window`, default **off**, user
 request, like every prospecting helper). Content: search
 name (character name first when several are tracked), "step 1/11", the
 distance + direction big ("21 SW"), the estimate's coordinates (or "Ping
@@ -586,7 +606,8 @@ to locate"), and the map:
 - **Search timer** (user request: "start counting from start to the
   last step. The moment, say, argent ore spawns the timer should stop",
   then "show average time, worst time and best time. also add a button
-  to clear time"; setting `prospect_timer`, main window *Time searches*,
+  to clear time"; setting `prospect_timer`, main window *Prospecting* page
+  *Measure step timing*,
   default off): a "Time 12:34" row under the distance, running from the
   search's start, **stopped (green) when the prize is found**
   (`Prospect::prize_found`), with "avg · best · worst (count)" of that
@@ -920,7 +941,7 @@ player dagger ability's and the Immortal / Captain cleaves', not this.)
   within 20s (cast landing vs buff start), a buff started > 10s ago
   (entering mid-window, clock skew margin) or expired doesn't sound.
   Only while in a dungeon room with a nest. Sound setting
-  `boss_weakness` (main window *Sounds*, default off), muted per
+  `boss_weakness` (main window *Dungeons* page *Sounds*, default off), muted per
   character like the others. No notification, nothing on screen.
 
 ## Status rules
@@ -1021,15 +1042,15 @@ titled `<name>: <event>` (`Model::notify`). Sent for:
 | Passive craft finished | When a passive craft's computed end time passes (1s tick) or it's reported complete, once per craft. **Batched**: everything finishing in the same check is one notification. **Bulk debounce** (user request: bulk starts finish 5–10s apart): a finished craft waits while another craft of the **same item** (name) finishes within 20s (`PASSIVE_BATCH_GAP`; running with a known end; queued ones don't hold it), so a bulk is one "3× Cloth at Loom" when its last craft is done. Crafts already finished in the first list are silent. |
 | Resource depleted | User request. The gather target (see Gathering section) dies: **health reaches 0**, or a **fishing spot's timer reaches 0** (`Gather::is_dead`, checked on every update and the 1s tick). Once per resource (`gather_dead_handled`), only while it's still worked on (hit in the last 30s), and **only with stamina above 20%** (`GATHER_ALERT_STAMINA`; below that the player rests anyway and the idle / regen alerts cover it, user request). The went-idle alert in the next 60s is skipped (same news). Sound: see Sounds. |
 | Trade request | User request. Another player starts a trade with the character: a new `trade_session_state` row with the character as acceptor and status `sessionOffered`. "Trade request — <name> wants to trade" (initiator's `player_username_state`, "A player" until known). Once per session; sessions already open in the first list (app start, character added) are silent. Sound: see Sounds. **Unverified live** (no trade happened while building it; the query is accepted). |
-| Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Escaped fish*: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
+| Escaped fish | User request. Ocean fishing: a fish escapes from a frenzied ocean school (see Data sources, Escaped fish), i.e. a new placeable of tag "Ocean Fishing Fish" owned by the character. "Escaped fish — Azure Fleeing Fish · Uncommon · 30s to catch it". One per fish: each catch in the chase spawns the next one (50%), which alerts again. Fish already out in the first list are silent. **Optional per rarity it awards** (user request; main window *Fishing* page: Uncommon … Mythic, all on by default, saved as `escaped_fish`): the checkbox switches the notification **and** its sound (`NotificationKind::EscapedFish`, filtered in `AppState::flush`, which plays the sound unless the character is muted; reward unknown → alerts while any is on). |
 | Dungeon respawning / respawned | User request. A dungeon within the range setting (see Main window) is about to reopen. **Lead time** (setting, default 10s): when a collapsed dungeon's respawn time is that close (`DungeonTracker::due`, checked on every update and the 1s tick): "Dungeon respawning — Abandoned Immortal Outpost opens in 10s · 20 tiles away", once per collapse. Which dungeons: the same filter as the lists (range or Global, shown tiers). **When it opens** (lead 0, or when the early window was missed, e.g. the app started too late): it goes from collapsed to open (`DungeonTracker::update`; relay `is_collapsed` true → false, seen live right at its respawn time): "Dungeon respawned — … is open again · 20 tiles away"; skipped when it was already alerted early. Distance at that moment, from the last overworld position; only while online (an offline character's position is where it logged out) and not on the first list. Shown **once** when several characters are near it (`AppState::dungeon_alerts`, 60s). Sound: see Sounds. |
 | Plants grown | Per tier, between two updates: growing count drops to 0 **and** grown count increased. Not on the first list. **Debounced** like passive crafts (user request): a finished tier waits while any growing plant (any tier) ends within 20s (`PASSIVE_BATCH_GAP`; an end more than 20s past doesn't hold it, in case the relay never flips it), checked on updates and the 1s tick (`PlantTracker::tick`). Tiers released together are one notification: "All T1, T2 plants have finished growing (12 ready to harvest)". |
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
-| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window DPS meter section, "T7 boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
+| Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; `dungeons::BOSS_ROOM_ALERT_TIER`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeons::BossRoomAlert`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, DPS meter group, "T7 boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
-animals need care can be switched off per section (main window *Sections*, *Notify*).
+animals need care can be switched off per section (main window *Trackers*, the card's speaker).
 
 Connection reports `healthy` when connected (instead of clearing) so a later
 disconnect is a transition and notifies.
@@ -1044,7 +1065,8 @@ closes the popup).
 ## Sounds
 
 In the main window (was a Settings section in the popup; user
-request): play a sound when an active **craft finishes**, when the
+request; the checkboxes sit on the page they belong to: General for the
+general ones and the volume, Prospecting, Dungeons): play a sound when an active **craft finishes**, when the
 character **runs out of food** (Food report turns red, same 5 min
 cooldown as the notification), and when **idle with stamina above 90%**
 (Activity idle message + stamina > `model::IDLE_SOUND_STAMINA`; once each
@@ -1087,7 +1109,8 @@ enabled ones.
 src/main.rs        GPUI app; tray click → popup placement; opens the main window
 src/ui.rs          AppState (characters + settings + tray + popup + search)
                    and the Panel view (popup)
-src/main_window.rs Main window: character search, floating toggle, sounds
+src/main_window.rs Main window: sidebar pages (settings, character cards,
+                   character search, floating toggle)
 src/floating.rs    Floating window (toggle, drag, saved position)
 src/prospect_window.rs  Prospecting window (auto open/close, minimap,
                    arrow controls)
@@ -1816,7 +1839,13 @@ connection. Replaced by the relay (user request).
   prereleases). If its tag is newer than `CARGO_PKG_VERSION`
   (`core::version::is_newer`), the popup shows *Update available vX.Y.Z*
   with a *Download* button that opens the release page. **Popup only**,
-  no notification (user choice). No self-update: replacing a running
+  no notification (user choice). The main window's sidebar also has
+  the *Update available* row, and while no update is known a **Check
+  for updates** button (user request; `Command::CheckUpdates` →
+  `Outgoing::UpdateChecked`, `AppState::update_check`): "Checking…",
+  then "Up to date (vX.Y.Z)" or "Couldn't check, try again later"
+  **above** it (user request: below it, the buttons jumped; the
+  sidebar's bottom block grows upward, so above keeps them in place), or the *Update available* row replaces it. No self-update: replacing a running
   `.exe` / `.app` has edge cases, and a link covers it. Errors (offline,
   no releases yet, rate limit: 60/h unauthenticated) are silent; logged
   with `BITCRAFT_DEBUG=1`.
