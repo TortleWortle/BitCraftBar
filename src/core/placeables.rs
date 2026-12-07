@@ -38,6 +38,134 @@ pub enum Category {
     Other,
 }
 
+/// Everything about a section that's just text or a switch, one row per
+/// [`Category`] (in `Category::ALL` order).
+struct Info {
+    /// Key in `settings.json`.
+    key: &'static str,
+    /// Title in the floating windows, also used as element id (user:
+    /// "Schol" for surveyors, the columns are narrow; it's the scholar's).
+    short_label: &'static str,
+    /// Element id of the compact layout's chips.
+    chip_id: &'static str,
+    /// What's in it, for the settings ("Lobster traps, fishing nets").
+    description: &'static str,
+    /// Notification title when its placeables are ready.
+    ready_title: &'static str,
+    /// "next … in 5m" in the floating window.
+    next_verb: &'static str,
+    /// Shown even when empty ("–"), as before the placeable categories
+    /// existed; the others only when the character has any.
+    always_shown: bool,
+    /// Notification title when its placeables need action; Some = needing
+    /// action alerts too (user request: hungry, thirsty or sick animals).
+    /// Others only alert when ready.
+    needs_title: Option<&'static str>,
+}
+
+const INFO: [Info; 10] = [
+    Info {
+        key: "plants",
+        short_label: "Plants",
+        chip_id: "chip-plants",
+        description: "Crops and rice",
+        ready_title: "Plants grown",
+        next_verb: "grown",
+        always_shown: true,
+        needs_title: None,
+    },
+    Info {
+        key: "crafts",
+        short_label: "Crafts",
+        chip_id: "chip-crafts",
+        description: "Crafts at stations",
+        ready_title: "Ready to collect",
+        next_verb: "done",
+        always_shown: true,
+        needs_title: None,
+    },
+    Info {
+        key: "passive",
+        short_label: "Passive",
+        chip_id: "chip-passive",
+        description: "Passive crafts",
+        ready_title: "Ready to collect",
+        next_verb: "done",
+        always_shown: true,
+        needs_title: None,
+    },
+    Info {
+        key: "trees",
+        short_label: "Trees",
+        chip_id: "chip-trees",
+        description: "Planted trees (alerts when mature)",
+        ready_title: "Trees mature",
+        next_verb: "mature",
+        always_shown: false,
+        needs_title: None,
+    },
+    Info {
+        key: "animals",
+        short_label: "Animals",
+        chip_id: "chip-animals",
+        description: "Sagi birds, Nubi goats",
+        ready_title: "Animals ready",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: Some("Animals need care"),
+    },
+    Info {
+        key: "traps",
+        short_label: "Traps",
+        chip_id: "chip-traps",
+        description: "Animal traps, snap traps",
+        ready_title: "Traps ready",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: None,
+    },
+    Info {
+        key: "fishing",
+        short_label: "Fishing",
+        chip_id: "chip-fishing",
+        description: "Lobster traps, fishing nets",
+        ready_title: "Fishing traps ready",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: None,
+    },
+    Info {
+        key: "sifters",
+        short_label: "Sifters",
+        chip_id: "chip-sifters",
+        description: "Sift collectors",
+        ready_title: "Sifters full",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: None,
+    },
+    Info {
+        key: "surveyors",
+        short_label: "Schol",
+        chip_id: "chip-surveyors",
+        description: "Scholar's surveyors",
+        ready_title: "Surveyors full",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: None,
+    },
+    Info {
+        key: "other",
+        short_label: "Other",
+        chip_id: "chip-other",
+        description: "Drying boots, bricks, cocoons, planks",
+        ready_title: "Ready to collect",
+        next_verb: "ready",
+        always_shown: false,
+        needs_title: None,
+    },
+];
+
 impl Category {
     pub const ALL: [Category; 10] = [
         Category::Plants,
@@ -52,111 +180,54 @@ impl Category {
         Category::Other,
     ];
 
-    /// Section title, also used as element id.
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::Plants => "Plants",
-            Category::Crafts => "Crafts",
-            Category::Passive => "Passive",
-            Category::Trees => "Trees",
-            Category::Animals => "Animals",
-            Category::Traps => "Traps",
-            Category::Fishing => "Fishing",
-            Category::Sifters => "Sifters",
-            Category::Surveyors => "Surveyors",
-            Category::Other => "Other",
-        }
+    fn info(self) -> &'static Info {
+        &INFO[self as usize]
     }
 
-    /// Title in the floating windows, where columns are narrow (user:
-    /// "Schol" for surveyors, it's the scholar's).
+    /// Title in the floating windows, where columns are narrow.
     pub fn short_label(self) -> &'static str {
-        match self {
-            Category::Surveyors => "Schol",
-            other => other.label(),
-        }
+        self.info().short_label
     }
 
-    /// Needing action alerts too (user request: hungry, thirsty or sick
-    /// animals). Others only alert when ready.
+    /// Needing action alerts too (only animals so far).
     pub fn alerts_needs(self) -> bool {
-        self == Category::Animals
+        self.info().needs_title.is_some()
     }
 
     /// Notification title when its placeables need action.
     pub fn needs_title(self) -> &'static str {
-        match self {
-            Category::Animals => "Animals need care",
-            _ => "Needs attention",
-        }
+        self.info().needs_title.unwrap_or("Needs attention")
     }
 
     /// Key in `settings.json`.
     pub fn key(self) -> &'static str {
-        match self {
-            Category::Plants => "plants",
-            Category::Crafts => "crafts",
-            Category::Passive => "passive",
-            Category::Trees => "trees",
-            Category::Animals => "animals",
-            Category::Traps => "traps",
-            Category::Fishing => "fishing",
-            Category::Sifters => "sifters",
-            Category::Surveyors => "surveyors",
-            Category::Other => "other",
-        }
+        self.info().key
     }
 
     /// Element id of the compact layout's chips.
     pub fn chip_id(self) -> &'static str {
-        match self {
-            Category::Plants => "chip-plants",
-            Category::Crafts => "chip-crafts",
-            Category::Passive => "chip-passive",
-            Category::Trees => "chip-trees",
-            Category::Animals => "chip-animals",
-            Category::Traps => "chip-traps",
-            Category::Fishing => "chip-fishing",
-            Category::Sifters => "chip-sifters",
-            Category::Surveyors => "chip-surveyors",
-            Category::Other => "chip-other",
-        }
+        self.info().chip_id
     }
 
-    /// Shown even when empty ("–"), as before the placeable categories
-    /// existed; the others only when the character has any.
+    /// Shown even when empty ("–"); the others only when the character
+    /// has any.
     pub fn always_shown(self) -> bool {
-        matches!(self, Category::Plants | Category::Crafts | Category::Passive)
+        self.info().always_shown
     }
 
-    /// What's in it, for the settings ("Lobster traps, fishing nets").
+    /// What's in it, for the settings.
     pub fn description(self) -> &'static str {
-        match self {
-            Category::Plants => "Crops and rice",
-            Category::Crafts => "Crafts at stations",
-            Category::Passive => "Passive crafts",
-            Category::Trees => "Planted trees (alerts when mature)",
-            Category::Animals => "Sagi birds, Nubi goats",
-            Category::Traps => "Animal traps, snap traps",
-            Category::Fishing => "Lobster traps, fishing nets",
-            Category::Sifters => "Sift collectors",
-            Category::Surveyors => "Scholar's surveyors",
-            Category::Other => "Drying boots, bricks, cocoons, planks",
-        }
+        self.info().description
     }
 
     /// Notification title when its placeables are ready.
     pub fn ready_title(self) -> &'static str {
-        match self {
-            Category::Plants => "Plants grown",
-            Category::Trees => "Trees mature",
-            Category::Animals => "Animals ready",
-            Category::Traps => "Traps ready",
-            Category::Fishing => "Fishing traps ready",
-            Category::Sifters => "Sifters full",
-            Category::Surveyors => "Surveyors full",
-            Category::Crafts | Category::Passive | Category::Other => "Ready to collect",
-        }
+        self.info().ready_title
+    }
+
+    /// "next mature in 5m", "next ready in 5m" (floating window).
+    pub fn next_verb(self) -> &'static str {
+        self.info().next_verb
     }
 
     /// Category of a `placeable_desc` tag. Crops ("Farmed Crop") have their
@@ -452,6 +523,16 @@ mod tests {
 
     fn act(verb: &str, gives_items: bool, turns_into: &[i64]) -> Interaction {
         Interaction { verb: verb.into(), gives_items, turns_into: turns_into.to_vec() }
+    }
+
+    #[test]
+    fn category_table_matches_all() {
+        for (i, c) in Category::ALL.into_iter().enumerate() {
+            assert_eq!(c as usize, i);
+            assert_eq!(c.chip_id(), format!("chip-{}", c.key()));
+        }
+        assert!(Category::Animals.alerts_needs() && !Category::Traps.alerts_needs());
+        assert_eq!(Category::Surveyors.short_label(), "Schol");
     }
 
     #[test]

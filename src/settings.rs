@@ -319,12 +319,37 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| Self::parse(&bytes)).unwrap_or_default()
+        let Some(path) = Self::path() else { return Self::default() };
+        let Ok(bytes) = std::fs::read(&path) else { return Self::default() };
+        // Not fully readable: keep a copy before the next save replaces it.
+        if serde_json::from_slice::<Self>(&bytes).is_err() {
+            let backup = path.with_extension("json.bak");
+            eprintln!("settings: {} isn't fully readable, keeping a copy in {}", path.display(), backup.display());
+            let _ = std::fs::write(backup, &bytes);
+        }
+        Self::parse(&bytes).unwrap_or_default()
     }
 
-    /// Current format, or the single-character one (migrated).
+    /// Current format, or the single-character one (migrated). A field
+    /// that doesn't read (wrong type, e.g. after a format change) falls
+    /// back to its default instead of every setting doing so. None when
+    /// it isn't a JSON object.
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let mut settings: Self = serde_json::from_slice(bytes).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let mut settings: Self = match serde_json::from_value(value.clone()) {
+            Ok(s) => s,
+            Err(_) => {
+                let mut readable = serde_json::Map::new();
+                for (key, field) in value.as_object()? {
+                    let mut candidate = readable.clone();
+                    candidate.insert(key.clone(), field.clone());
+                    if serde_json::from_value::<Self>(candidate.clone().into()).is_ok() {
+                        readable = candidate;
+                    }
+                }
+                serde_json::from_value(readable.into()).ok()?
+            }
+        };
         if settings.characters.is_empty() {
             let legacy: Legacy = serde_json::from_slice(bytes).unwrap_or_default();
             if let Some(user_id) = legacy.user_id {
@@ -461,6 +486,16 @@ mod tests {
             a.set(r, false);
         }
         assert!(!a.enabled(None));
+    }
+
+    #[test]
+    fn unreadable_field_keeps_the_rest() {
+        let s = Settings::parse(br#"{"characters":[{"user_id":"42","username":"Bob"}],"dungeon_range":"far","sounds":{"volume":0.3}}"#).unwrap();
+        assert_eq!(s.characters[0].user_id, "42");
+        assert_eq!(s.sounds.volume, 0.3);
+        assert_eq!(s.dungeon_range, crate::core::dungeons::DEFAULT_RANGE);
+        assert!(Settings::parse(b"[1, 2]").is_none());
+        assert!(Settings::parse(b"not json").is_none());
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub struct Site {
 }
 
 /// One active (non-passive) craft (relay `progressive_action_state`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CraftInfo {
     pub id: String,
     pub name: String,
@@ -42,7 +42,7 @@ pub struct CraftInfo {
 }
 
 /// One passive craft (relay `passive_craft_state`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PassiveCraft {
     pub id: String,
     pub name: String,
@@ -69,7 +69,7 @@ impl PassiveCraft {
 }
 
 /// One placeable (relay `placeable_state`); only crops matter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plant {
     pub name: String,
     pub tier: i64,

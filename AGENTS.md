@@ -420,7 +420,9 @@ User request: track more than crops: "cages (lobster cages), sifters,
 trees, animals etc.", each category switchable in the floating windows,
 notify when ready, trees only once mature. `src/core/placeables.rs`.
 
-**Sections** (`placeables::Category`, display order): Plants, Crafts,
+**Sections** (`placeables::Category`, display order; its key, titles,
+description, "next … in" verb and switches are one row each in
+`placeables::INFO`): Plants, Crafts,
 Passive (as before), then the placeable categories, by `placeable_desc`
 tag (`Category::from_tag`; found by listing region 14's catalog, 631
 placeables, and its `placeable_group_desc` placement groups):
@@ -1370,7 +1372,11 @@ game token was rejected: account risk, and the relay has the same data.
   rows are sent once **every followed region delivered its rows** at
   least once (regions refusing for good, e.g. not mirrored, retried every
   5 min, are skipped), then on every change; so a region that's still
-  loading never looks like missing crafts. A region that's reconnecting
+  loading never looks like missing crafts. **Every event is sent only
+  when its value changes** (`net::Latch`; every region update re-sends
+  everything, ~1/s while playing, and the four lists used to go out each
+  time). Lists from several regions are merged, sorted and deduplicated
+  by id (`net::merge_by`). A region that's reconnecting
   keeps its last rows (stale until it's back; the Connection report
   shows it). `RelayState::Live` = every region live; a dropped region is
   `Disconnected` until its retry. Errors like
@@ -1810,7 +1816,10 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is
   migrated into one character on load (`Settings::parse`, tested); old
-  `cached_stats` / `food_buff_descs` keys are ignored.
+  `cached_stats` / `food_buff_descs` keys are ignored. A field that
+  doesn't read (wrong type) falls back to its own default rather than
+  resetting every setting, and a file that doesn't fully read is first
+  copied to `settings.json.bak` (the next save would replace it).
   `<config dir>/bitcraft-tracker/settings.json` (macOS
   `~/Library/Application Support`, Linux `~/.config`, Windows `%APPDATA%`).
 - **GPUI** 0.2.2 with `runtime_shaders`: Metal shaders compile at runtime,

@@ -775,12 +775,11 @@ pub(crate) fn summaries(m: &Model, shown: &[Category], theme: Theme) -> impl Int
         };
         let note = match section {
             // Crops: when the first tier is fully grown; else rice.
-            Category::Plants => plants_note.clone().or_else(|| next("grown")),
+            Category::Plants => plants_note.clone().or_else(|| next(section.next_verb())),
             Category::Passive if list.is_none() => Some("Loading…".into()),
             Category::Passive => passive_note.clone(),
             Category::Crafts => None,
-            Category::Trees => next("mature"),
-            _ => next("ready"),
+            _ => next(section.next_verb()),
         };
         if !first {
             out = out.child(divider());

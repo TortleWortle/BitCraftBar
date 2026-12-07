@@ -130,8 +130,6 @@ fn tag(v: &Value) -> Option<i64> {
     v.as_array()?.first().and_then(int)
 }
 
-/// Timestamp `[micros since epoch]` or
-/// `{"__timestamp_micros_since_unix_epoch__": micros}` → seconds.
 /// `enemy_desc.enemy_type` of the Araknir Nest, the T7 dungeon's (Araknir
 /// Den) boss; its "Defenseless" combat action and the buff it gives
 /// itself (armor -100% for 15s, 30s cooldown).
@@ -139,6 +137,8 @@ const NEST_ENEMY_TYPE: i64 = 40;
 const DEFENSELESS_ACTION: i64 = 1996470085;
 const DEFENSELESS_BUFF: i64 = 1887542232;
 
+/// Timestamp `[micros since epoch]` or
+/// `{"__timestamp_micros_since_unix_epoch__": micros}` → seconds.
 fn date(v: &Value) -> Option<f64> {
     let micros = match v {
         Value::Array(a) => a.first()?.as_f64()?,
@@ -148,9 +148,37 @@ fn date(v: &Value) -> Option<f64> {
     (micros > 0.0).then_some(micros / 1e6)
 }
 
+/// Schedule `scheduled_at` (sum: 0 Interval, 1 Time) → the time, in
+/// seconds; None for an interval.
+fn scheduled_time(v: &Value) -> Option<f64> {
+    let at = v.as_array()?;
+    (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
+}
+
+/// A field of a nested product type: an object in subscribe replies, an
+/// array in `TransactionUpdate`s.
+fn field<'a>(v: &'a Value, name: &str, index: usize) -> Option<&'a Value> {
+    match v {
+        Value::Object(o) => o.get(name),
+        Value::Array(a) => a.get(index),
+        _ => None,
+    }
+}
+
+/// First id of a list of pairs, `[[id, …], …]` (crafted item stacks,
+/// experience per progress).
+fn first_pair_id(v: &Value) -> Option<i64> {
+    v.as_array()?.first()?.as_array()?.first().and_then(int)
+}
+
+/// The longest of a catalog time range `[min, max]`.
+fn max_time(v: &Value) -> Option<f64> {
+    v.as_array()?.iter().filter_map(Value::as_f64).reduce(f64::max)
+}
+
 /// `crafting_recipe_desc.crafted_item_stacks[0].item_id` (column 13).
 fn crafted_item_id(recipe: &[Value]) -> Option<i64> {
-    recipe.get(13)?.as_array()?.first()?.as_array()?.first().and_then(int)
+    recipe.get(13).and_then(first_pair_id)
 }
 
 /// `query_id` of the fixed per-character `SubscribeMulti`; lookups count
@@ -593,16 +621,13 @@ impl Feed {
             .store
             .rows("extraction_recipe_desc")
             .find(|r| r.get(1).and_then(int) == Some(resource_id))
-            .and_then(|r| r.get(15)?.as_array()?.first()?.as_array()?.first().and_then(int));
+            .and_then(|r| r.get(15).and_then(first_pair_id));
         let timer = self.store.rows("resource_growth_timer").find(|t| t.get(2).map(key).as_deref() == Some(target.as_str()));
-        let ends_at = timer.and_then(|t| {
-            let at = t.get(1)?.as_array()?;
-            (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
-        });
+        let ends_at = timer.and_then(|t| t.get(1).and_then(scheduled_time));
         let timer_duration = timer
             .and_then(|t| t.get(3).and_then(int))
             .and_then(|id| self.store.get("resource_growth_recipe_desc", &id.to_string()))
-            .and_then(|r| r.get(2)?.as_array()?.iter().filter_map(Value::as_f64).reduce(f64::max));
+            .and_then(|r| r.get(2).and_then(max_time));
         Some(Gather {
             target: target.clone(),
             name: desc.get(1).and_then(Value::as_str).unwrap_or("Resource").to_string(),
@@ -645,6 +670,17 @@ impl Feed {
         Some((left, (found * per_step).max(left).max(seen)))
     }
 
+    /// Timer end per owned placeable: `placeable_growth_timer` =
+    /// [scheduled_id, scheduled_at (sum: 0 Interval, 1 Time), entity_id,
+    /// growth_recipe_id]. Growth end for crops, trees, traps, …; despawn
+    /// time for drops and escaped fish.
+    fn growth_ends(&self) -> HashMap<String, f64> {
+        self.store
+            .rows("placeable_growth_timer")
+            .filter_map(|t| Some((key(t.get(2)?), t.get(1).and_then(scheduled_time)?)))
+            .collect()
+    }
+
     /// `placeable_state` rows of escaped fish (`placeable_desc` tag
     /// [`ESCAPED_FISH_TAG`]).
     fn escaped_fish_rows(&self) -> impl Iterator<Item = &Vec<Value>> {
@@ -664,6 +700,7 @@ impl Feed {
     /// `item_desc` rarity, column 11); "default" (the knowledge item the
     /// One That Got Away also gives) doesn't count.
     fn escaped_fish(&self) -> Vec<EscapedFish> {
+        let ends = self.growth_ends();
         self.escaped_fish_rows()
             .filter_map(|row| {
                 let id = key(row.first()?);
@@ -677,11 +714,7 @@ impl Feed {
                     .filter_map(|item| self.store.get("item_desc", &item.to_string())?.get(11).and_then(tag))
                     .filter_map(Rarity::from_tag)
                     .max();
-                let ends_at = self.store.rows("placeable_growth_timer").find_map(|t| {
-                    (t.get(2).map(key).as_deref() == Some(id.as_str())).then_some(())?;
-                    let at = t.get(1)?.as_array()?;
-                    (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
-                });
+                let ends_at = ends.get(&id).copied();
                 Some(EscapedFish {
                     id,
                     name: desc.get(1).and_then(Value::as_str).unwrap_or("Escaped fish").to_string(),
@@ -697,17 +730,14 @@ impl Feed {
     /// geode, magnetic rock chunk, tree seed, tree stash, animal lure),
     /// with the despawn time from `placeable_growth_timer`.
     fn drops(&self) -> Vec<Drop> {
+        let ends = self.growth_ends();
         self.store
             .rows("placeable_state")
             .filter_map(|row| {
                 let id = key(row.first()?);
                 let desc = self.store.get("placeable_desc", &row.get(2).and_then(int)?.to_string())?;
                 let kind = DropKind::from_tag(desc.get(2)?.as_str()?)?;
-                let ends_at = self.store.rows("placeable_growth_timer").find_map(|t| {
-                    (t.get(2).map(key).as_deref() == Some(id.as_str())).then_some(())?;
-                    let at = t.get(1)?.as_array()?;
-                    (at.first().and_then(int) == Some(1)).then(|| at.get(1).and_then(date)).flatten()
-                });
+                let ends_at = ends.get(&id).copied();
                 Some(Drop { id, kind, name: desc.get(1)?.as_str()?.to_string(), ends_at })
             })
             .collect()
@@ -862,7 +892,7 @@ impl Feed {
             .store
             .rows("attack_timer")
             .filter(|r| r.get(4).and_then(int) == Some(DEFENSELESS_ACTION) && r.get(2).is_some_and(|a| nests.contains(&key(a))))
-            .filter_map(|r| date(r.get(1)?.get(1)?))
+            .filter_map(|r| r.get(1).and_then(scheduled_time))
             .reduce(f64::max);
         let active = nests
             .iter()
@@ -882,13 +912,8 @@ impl Feed {
             .filter(|r| r.get(2).is_some_and(|a| tag(a) == Some(2) && a.get(1).and_then(int) == Some(DEFENSELESS_ACTION)))
             .filter_map(|r| {
                 let cd = r.get(3)?;
-                let field = |name: &str, index: usize| match cd {
-                    Value::Object(o) => o.get(name),
-                    Value::Array(a) => a.get(index),
-                    _ => None,
-                };
-                let at = field("timestamp", 0)?.as_f64()? / 1000.0;
-                Some(at + field("cooldown", 1)?.as_f64()?)
+                let at = field(cd, "timestamp", 0)?.as_f64()? / 1000.0;
+                Some(at + field(cd, "cooldown", 1)?.as_f64()?)
             })
             .reduce(f64::max);
         Some(BossWeakness { casting_at, active, ready_at })
@@ -1122,14 +1147,9 @@ impl Feed {
         let mut any = false;
         for row in self.store.rows("closed_listing_state") {
             let Some(stack) = row.get(3) else { continue };
-            let field = |name: &str, index: usize| match stack {
-                Value::Object(o) => o.get(name),
-                Value::Array(a) => a.get(index),
-                _ => None,
-            };
-            let item = field("item_id", 0).and_then(int);
-            let quantity = field("quantity", 1).and_then(int).unwrap_or(0);
-            let cargo = field("item_type", 2).and_then(tag) == Some(1);
+            let item = field(stack, "item_id", 0).and_then(int);
+            let quantity = field(stack, "quantity", 1).and_then(int).unwrap_or(0);
+            let cargo = field(stack, "item_type", 2).and_then(tag) == Some(1);
             any = true;
             if item == Some(1) && !cargo {
                 m.coins += quantity;
@@ -1162,11 +1182,6 @@ impl Feed {
             .filter_map(|row| {
                 let id = key(row.first()?);
                 let location = row.get(1)?;
-                let field = |name: &str, index: usize| match location {
-                    Value::Object(o) => o.get(name).and_then(Value::as_f64),
-                    Value::Array(a) => a.get(index).and_then(Value::as_f64),
-                    _ => None,
-                };
                 let network = self.store.get("dimension_network_state", &id)?;
                 let collapsed = network.get(6)?.as_bool()?;
                 let timestamp = network.get(2).and_then(Value::as_f64).filter(|ms| *ms > 0.0).map(|ms| ms / 1000.0);
@@ -1186,8 +1201,8 @@ impl Feed {
                 Some(Dungeon {
                     name: self.building_name(&row[0])?,
                     id,
-                    x: field("x", 0)?,
-                    z: field("z", 1)?,
+                    x: field(location, "x", 0)?.as_f64()?,
+                    z: field(location, "z", 1)?.as_f64()?,
                     collapsed,
                     collapses_at: timestamp.filter(|_| !collapsed),
                     respawn_at: timestamp.filter(|_| collapsed),
@@ -1247,7 +1262,7 @@ impl Feed {
         // = [name, id, …, lead_in_time (7), …] (pk is the name, so found
         // by id).
         for row in self.store.rows("attack_timer") {
-            let (Some(attacker), Some(lands_at)) = (row.get(2).map(key), row.get(1).and_then(|s| date(s.get(1)?))) else { continue };
+            let (Some(attacker), Some(lands_at)) = (row.get(2).map(key), row.get(1).and_then(scheduled_time)) else { continue };
             let Some(fight) = fights.get_mut(&attacker) else { continue };
             let action = row.get(4).and_then(int);
             let desc = self.store.rows("combat_action_desc").find(|d| d.get(1).and_then(int) == action);
@@ -1320,7 +1335,7 @@ impl Feed {
                     kind,
                     tier,
                     // `experience_per_progress` (column 12) = [[skill_id, xp], …].
-                    skill: recipe.and_then(|r| r.get(12)?.as_array()?.first()?.as_array()?.first().and_then(int)),
+                    skill: recipe.and_then(|r| r.get(12).and_then(first_pair_id)),
                     site: self.site(&row[1]),
                 }
             })
@@ -1366,24 +1381,11 @@ impl Feed {
         let now = now();
         let mut growing = HashSet::new();
         let mut plants = Vec::new();
-        let ends: HashMap<String, f64> = self
-            .store
-            .rows("placeable_growth_timer")
-            .filter_map(|t| {
-                let at = t.get(1)?.as_array()?;
-                if at.first().and_then(int) != Some(1) {
-                    return None;
-                }
-                Some((key(t.get(2)?), at.get(1).and_then(date)?))
-            })
-            .collect();
+        let ends = self.growth_ends();
         let durations: HashMap<i64, f64> = self
             .store
             .rows("placeable_growth_desc")
-            .filter_map(|d| {
-                let max = d.get(2)?.as_array()?.iter().filter_map(Value::as_f64).reduce(f64::max)?;
-                Some((d.get(1).and_then(int)?, max))
-            })
+            .filter_map(|d| Some((d.get(1).and_then(int)?, d.get(2).and_then(max_time)?)))
             .collect();
         let rows: Vec<Vec<Value>> = self.store.rows("placeable_state").cloned().collect();
         for row in rows {
@@ -1428,19 +1430,11 @@ impl Feed {
     /// outcomes_v_2)]. Timer end: `placeable_growth_timer`, like plants.
     fn placeables(&mut self, initial: bool) -> Vec<Placeable> {
         let now = now();
-        let ends: HashMap<String, f64> = self
-            .store
-            .rows("placeable_growth_timer")
-            .filter_map(|t| {
-                let at = t.get(1)?.as_array()?;
-                (at.first().and_then(int) == Some(1)).then_some(())?;
-                Some((key(t.get(2)?), at.get(1).and_then(date)?))
-            })
-            .collect();
+        let ends = self.growth_ends();
         let mut growth: HashMap<i64, (Vec<i64>, Option<f64>)> = HashMap::new();
         for d in self.store.rows("placeable_growth_desc") {
             let Some(id) = d.get(1).and_then(int) else { continue };
-            let max = d.get(2).and_then(Value::as_array).and_then(|t| t.iter().filter_map(Value::as_f64).reduce(f64::max));
+            let max = d.get(2).and_then(max_time);
             let outcomes = match d.get(5).map(outcome_ids) {
                 Some(Some(ids)) => ids,
                 // No v2 outcomes: the old list ([[probability, id]]).
