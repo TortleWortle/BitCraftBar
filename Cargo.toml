@@ -1,6 +1,6 @@
 [package]
 name = "bitcraft-tracker"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "Tray app showing the status of a BitCraft character. Rust/GPUI port of the macOS BitCraftTrackerBar."
 license = "MIT"
@@ -11,6 +11,10 @@ publish = false
 [[bin]]
 name = "bitcraft-tracker"
 path = "src/main.rs"
+
+[build-dependencies]
+# Windows: the app icon as a resource (build.rs).
+embed-resource = "3"
 
 [dependencies]
 # `runtime_shaders`: compile Metal shaders at runtime on macOS, so building

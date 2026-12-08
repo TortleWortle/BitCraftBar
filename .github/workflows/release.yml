@@ -128,6 +128,8 @@ jobs:
             target/aarch64-apple-darwin/release/bitcraft-tracker \
             target/x86_64-apple-darwin/release/bitcraft-tracker
           sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          mkdir -p "$app/Contents/Resources"
+          cp packaging/macos/AppIcon.icns "$app/Contents/Resources/"
           # Ad-hoc signature (no Apple Developer account): required to run on
           # Apple Silicon, and gives notifications a stable app identity.
           codesign --force --deep --sign - "$app"

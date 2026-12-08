@@ -1380,8 +1380,8 @@ Events for a character that's no longer tracked are dropped.
   hiding in the dock"; it used to set the Accessory activation policy at
   startup and `LSUIElement` in the bundle's `Info.plist`). It has a
   minimal app menu with *Quit BitCraft Tracker* / ⌘Q (`main.rs`, a GPUI
-  `Quit` action); without it the menu bar was empty. No app icon in the
-  bundle yet (the Dock shows the generic one).
+  `Quit` action); without it the menu bar was empty. App icon: see
+  Project settings, App icon.
 
 ## Data sources
 
@@ -1961,6 +1961,21 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   which **excludes pre-releases**, so nightlies never show as "Update
   available".
   Repository: `TortleWortle/BitCraftBar` (`Cargo.toml` `repository`).
+- **App icon** (user's logo, `packaging/logo.png`, 1024×1024, a hexagon
+  on transparent): `packaging/make_icons.sh` (macOS only) generates
+  `packaging/macos/AppIcon.icns` (copied into the `.app` by the release
+  workflow, `CFBundleIconFile` in `Info.plist`) and
+  `packaging/windows/app.ico` (16–256 px, PNG entries), both committed;
+  rerun it after changing the logo. **macOS**: the logo sits on a dark
+  brown rounded square (`MAC_BG`, Apple's 824 px grid): since macOS 26
+  an icon that isn't a rounded square is shrunk onto a gray tile
+  (checked: the bare hexagon got one, the rounded square didn't).
+  **Windows**: `build.rs` embeds the `.ico` as icon resource **1**
+  (`embed-resource`), the id GPUI loads for its window class, so it's
+  the `.exe`'s, title bar's and taskbar's icon; not built locally (no
+  `rc.exe` on macOS), first checked by the release workflow. **Linux**:
+  none (the tarball has no `.desktop` file). The tray icon is separate
+  (drawn status ring, see Tray icon).
 - **Vendored `xattr` patch** (`vendor/xattr`, `[patch.crates-io]`): gpui
   0.2.2 → `zed-async-tar` → `xattr 0.2.3` uses `libc::ENOATTR`, which
   libc 0.2.19x no longer exports on Linux, so the Linux build failed
