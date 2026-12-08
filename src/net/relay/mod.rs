@@ -209,7 +209,7 @@ impl Feed {
             prospect: self.prospect(),
             trades: self.trade_offers(),
             market: self.market(region),
-            dungeons: self.dungeons(),
+            dungeons: self.dungeons(region),
             fights: self.fights(),
         }
     }

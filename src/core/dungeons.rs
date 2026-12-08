@@ -29,6 +29,8 @@ pub struct Dungeon {
     /// `building_desc.functions[0].level` (1 Giant Skitch Dungeon, 2
     /// Abandoned Immortal Outpost, 3 Starseeker Armory, 7 Araknir Den).
     pub tier: Option<i64>,
+    /// The relay region it's in (`idc-<region>`).
+    pub region: Option<i64>,
 }
 
 impl Dungeon {
@@ -46,6 +48,12 @@ impl Dungeon {
     pub fn respawn_progress(&self, now: f64) -> Option<f64> {
         let (end, total) = (self.respawn_at.filter(|_| self.collapsed)?, self.respawn_time.filter(|t| *t > 0.0)?);
         Some((1.0 - (end - now) / total).clamp(0.0, 1.0))
+    }
+
+    /// Being run (dungeon runs): open, not cleared, with players inside;
+    /// their count.
+    pub fn run_players(&self) -> Option<i64> {
+        self.players.filter(|n| *n > 0 && self.is_open())
     }
 
     /// Straight-line distance in small hex tiles (an approximation on hex
@@ -215,6 +223,50 @@ impl NearbyDungeons {
     }
 }
 
+/// Dungeon runs (user request: "track when dungeons are being done and
+/// how big the group is", e.g. to join a big group doing a T3 or T7):
+/// alert at this many players inside (settings `dungeon_run_players`)…
+pub const DEFAULT_RUN_PLAYERS: u32 = 10;
+/// …in these tiers (`dungeon_run_tiers`; the user's example).
+pub const DEFAULT_RUN_TIERS: [i64; 2] = [3, 7];
+
+/// Dungeons being run in `tiers` (unknown tier: not), biggest group
+/// first, then by name.
+pub fn runs(dungeons: &[Dungeon], tiers: &[i64]) -> Vec<Dungeon> {
+    let mut list: Vec<Dungeon> = dungeons
+        .iter()
+        .filter(|d| d.run_players().is_some() && d.tier.is_some_and(|t| tiers.contains(&t)))
+        .cloned()
+        .collect();
+    list.sort_by(|a, b| b.players.cmp(&a.players).then_with(|| a.name.cmp(&b.name)));
+    list
+}
+
+/// Big group alerts for dungeon runs: once per run, when its group
+/// reaches the size. A run ends when the dungeon empties, is cleared or
+/// collapses; the next one alerts again. A group already that big when
+/// first seen (app start, setting turned on) alerts too: the point is
+/// joining it.
+#[derive(Default)]
+pub struct DungeonRuns {
+    /// Dungeons alerted for their current run.
+    alerted: HashSet<String>,
+}
+
+impl DungeonRuns {
+    /// Runs in `tiers` with at least `min` players not alerted yet this
+    /// run; marked alerted.
+    pub fn update(&mut self, dungeons: &[Dungeon], tiers: &[i64], min: u32) -> Vec<Dungeon> {
+        self.alerted.retain(|id| dungeons.iter().any(|d| d.id == *id && d.run_players().is_some()));
+        let big: Vec<Dungeon> = runs(dungeons, tiers)
+            .into_iter()
+            .filter(|d| d.players.unwrap_or(0) >= min as i64 && !self.alerted.contains(&d.id))
+            .collect();
+        self.alerted.extend(big.iter().map(|d| d.id.clone()));
+        big
+    }
+}
+
 /// Distance from `from`; infinite when the position is unknown.
 pub fn distance(d: &Dungeon, from: Option<(f64, f64)>) -> f64 {
     from.map_or(f64::INFINITY, |f| d.distance(f))
@@ -241,7 +293,48 @@ mod tests {
             respawn_time: Some(300.0),
             players: None,
             tier: Some(1),
+            region: None,
         }
+    }
+
+    fn run(id: &str, tier: i64, players: i64) -> Dungeon {
+        Dungeon { tier: Some(tier), players: Some(players), ..dungeon(id, 0.0, false) }
+    }
+
+    #[test]
+    fn runs_in_tracked_tiers_biggest_first() {
+        let mut cleared = run("cleared", 3, 30);
+        cleared.collapses_at = Some(100.0);
+        let mut collapsed = run("collapsed", 3, 30);
+        collapsed.collapsed = true;
+        let list = vec![run("small", 3, 4), run("t1", 1, 50), run("empty", 3, 0), run("big", 7, 40), cleared, collapsed];
+        let ids: Vec<_> = runs(&list, &[3, 7]).into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, ["big", "small"]);
+        assert!(runs(&list, &[]).is_empty());
+    }
+
+    #[test]
+    fn big_group_alerts_once_per_run() {
+        let mut r = DungeonRuns::default();
+        let ids = |list: Vec<Dungeon>| list.into_iter().map(|d| d.id).collect::<Vec<_>>();
+        // Too small, or an untracked tier.
+        assert!(r.update(&[run("a", 3, 9), run("b", 1, 40)], &[3], 10).is_empty());
+        // Reaches 10: once.
+        assert_eq!(ids(r.update(&[run("a", 3, 10)], &[3], 10)), ["a"]);
+        assert!(r.update(&[run("a", 3, 25)], &[3], 10).is_empty());
+        // Dipping under the size isn't a new run.
+        assert!(r.update(&[run("a", 3, 8)], &[3], 10).is_empty());
+        assert!(r.update(&[run("a", 3, 12)], &[3], 10).is_empty());
+        // Cleared: that run is over; the next big group alerts again.
+        let mut cleared = run("a", 3, 12);
+        cleared.collapses_at = Some(100.0);
+        assert!(r.update(&[cleared], &[3], 10).is_empty());
+        assert_eq!(ids(r.update(&[run("a", 3, 15)], &[3], 10)), ["a"]);
+        // Emptied: same.
+        assert!(r.update(&[run("a", 3, 0)], &[3], 10).is_empty());
+        assert_eq!(ids(r.update(&[run("a", 3, 11)], &[3], 10)), ["a"]);
+        // Already big when first seen: alerts.
+        assert_eq!(ids(DungeonRuns::default().update(&[run("c", 7, 60)], &[7], 10)), ["c"]);
     }
 
     #[test]

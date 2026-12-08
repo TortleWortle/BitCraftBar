@@ -23,6 +23,7 @@ use crate::core::types::{Gather, PlayerSummary};
 use crate::model::{AlertKind, Model};
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
+use crate::sound::Sound;
 use crate::settings::{CharacterSettings, Settings};
 use crate::tray::Tray;
 
@@ -119,6 +120,9 @@ pub struct AppState {
     /// Dungeon respawn alerts already shown (dungeon id → when), so
     /// several characters near the same dungeon show it once.
     dungeon_alerts: HashMap<String, f64>,
+    /// Dungeon runs' big group alerts (one tracker for every character:
+    /// they all see every region's dungeons).
+    dungeon_runs: dungeons::DungeonRuns,
     last_debug_line: Option<String>,
 }
 
@@ -171,6 +175,7 @@ impl AppState {
             update: None,
             update_check: UpdateCheck::Idle,
             dungeon_alerts: HashMap::new(),
+            dungeon_runs: Default::default(),
             last_debug_line: None,
         };
         state.flush();
@@ -297,6 +302,7 @@ impl AppState {
         if settings_changed {
             self.settings.save();
         }
+        self.alert_dungeon_runs();
         let several = self.characters.len() > 1;
         if let Some(tray) = &mut self.tray {
             match self.characters.iter().map(Self::display_status).collect::<Vec<_>>().as_slice() {
@@ -321,6 +327,51 @@ impl AppState {
                 eprintln!("{line}");
                 self.last_debug_line = Some(line);
             }
+        }
+    }
+
+    /// Where dungeon runs are read from: the first character that's done
+    /// loading (every character follows every mirrored region, so their
+    /// lists are the same; its position gives the distance).
+    fn runs_source(&self) -> Option<&Model> {
+        self.characters.iter().find(|m| !m.is_loading)
+    }
+
+    /// Dungeons being run in the tracked tiers, biggest group first, with
+    /// the distance from the first loaded character (main window list).
+    pub fn dungeon_runs(&self) -> Vec<(Dungeon, f64)> {
+        let Some(m) = self.runs_source() else { return Vec::new() };
+        dungeons::runs(&m.dungeons.tracker.dungeons, &self.settings.dungeon_run_tiers)
+            .into_iter()
+            .map(|d| {
+                let distance = dungeons::distance(&d, m.overworld());
+                (d, distance)
+            })
+            .collect()
+    }
+
+    /// Dungeon runs (user request: join a big group): a notification, and
+    /// its sound, when a tracked tier's group reaches the size. Not a
+    /// character's news, so no name in the title; the sound plays unless
+    /// every character is muted. Turned off: forgotten, so turning it on
+    /// alerts the big groups already inside.
+    fn alert_dungeon_runs(&mut self) {
+        if !self.settings.dungeon_runs {
+            self.dungeon_runs = Default::default();
+            return;
+        }
+        // Same source as `runs_source` (a field borrow: the tracker is
+        // updated next to it).
+        let Some(m) = self.characters.iter().find(|m| !m.is_loading) else { return };
+        let from = m.overworld();
+        let s = &self.settings;
+        let big = self.dungeon_runs.update(&m.dungeons.tracker.dungeons, &s.dungeon_run_tiers, s.dungeon_run_players);
+        let muted = s.characters.iter().all(|c| c.muted);
+        for d in big {
+            if s.sounds.dungeon_run && !muted {
+                crate::sound::play(Sound::DungeonRun, s.sounds.volume);
+            }
+            notifier::notify("Dungeon run".into(), run_text(&d, dungeons::distance(&d, from)));
         }
     }
 
@@ -448,6 +499,21 @@ impl AppState {
         }
         cx.notify();
     }
+}
+
+/// "42 players in Araknir Den (T7) · Region 17 · 3,200 tiles away".
+pub fn run_text(d: &Dungeon, distance: f64) -> String {
+    let n = d.players.unwrap_or(0);
+    let who = if n == 1 { "1 player".to_string() } else { format!("{n} players") };
+    let tier = d.tier.map_or(String::new(), |t| format!(" (T{t})"));
+    let mut text = format!("{who} in {}{tier}", d.name);
+    if let Some(r) = d.region {
+        text.push_str(&format!(" · Region {r}"));
+    }
+    if let Some(far) = dungeons::distance_string(distance) {
+        text.push_str(&format!(" · {far} away"));
+    }
+    text
 }
 
 /// `BITCRAFT_DEBUG=1` status line for one character.

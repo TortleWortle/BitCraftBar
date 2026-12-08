@@ -1074,74 +1074,26 @@ impl MainWindow {
                     })
             })
             .collect();
-        let row =
-            |label: &'static str,
-             gap: f32,
-             choices: Vec<gpui::Stateful<gpui::Div>>,
-             unit: Option<&'static str>| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(ROW_LABEL_WIDTH))
-                            .flex_none()
-                            .text_color(theme.secondary)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(gap))
-                            .children(choices)
-                            .children(unit.map(|u| {
-                                div().ml_1().text_xs().text_color(theme.secondary).child(u)
-                            })),
-                    )
-            };
         group("Alert")
-            .child(row("Range", 4.0, ranges.collect(), Some("tiles")))
+            .child(setting_row("Range", 4.0, ranges.collect(), Some("tiles"), theme))
             .when(!tiers.is_empty(), |d| {
-                d.child(row("Tiers", 16.0, tiers, None))
+                d.child(setting_row("Tiers", 16.0, tiers, None, theme))
             })
-            .child(row("Alert", 4.0, leads.collect(), None))
+            .child(setting_row("Alert", 4.0, leads.collect(), None, theme))
     }
 
     /// T7 boss room alert threshold (user request: configurable number of
     /// players, default 8): minus / plus around the count.
     fn boss_room_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
-        let players = state.settings.boss_room_players;
-        let step = |id: usize, label: &'static str, to: u32| {
-            let st = self.state.clone();
-            choice(("boss-room", id), label.to_string(), false, theme).on_click(
-                move |_, _, cx: &mut App| {
-                    st.update(cx, |s, cx| {
-                        s.settings.boss_room_players = to;
-                        s.settings.save();
-                        cx.notify();
-                    })
-                },
-            )
-        };
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
             .child("Boss room alert when")
-            .child(step(0, "−", players.saturating_sub(1).max(1)))
-            .child(
-                div()
-                    .min_w(px(20.0))
-                    .flex()
-                    .justify_center()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(players.to_string()),
-            )
-            .child(step(1, "+", (players + 1).min(99)))
+            .children(self.stepper("boss-room", state.settings.boss_room_players, theme, |s, v| {
+                s.boss_room_players = v
+            }))
             .child(
                 div()
                     .text_color(theme.secondary)
@@ -1160,11 +1112,154 @@ impl MainWindow {
             )
     }
 
+    /// − N + around a player count setting (1–99), saved on click.
+    fn stepper(
+        &self,
+        id: &'static str,
+        value: u32,
+        theme: Theme,
+        set: fn(&mut Settings, u32),
+    ) -> [gpui::AnyElement; 3] {
+        let step = |i: usize, label: &'static str, to: u32| {
+            let st = self.state.clone();
+            choice((id, i), label.to_string(), false, theme)
+                .on_click(move |_, _, cx: &mut App| {
+                    st.update(cx, |s, cx| {
+                        set(&mut s.settings, to);
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+                .into_any_element()
+        };
+        [
+            step(0, "−", value.saturating_sub(1).max(1)),
+            div()
+                .min_w(px(20.0))
+                .flex()
+                .justify_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value.to_string())
+                .into_any_element(),
+            step(1, "+", (value + 1).min(99)),
+        ]
+    }
+
+    /// Dungeon runs (user request: "tracks when dungeons are being done
+    /// and how big the group is", tiers selectable, alert for a big
+    /// group): the switch; while on, the tiers, the group size that
+    /// alerts (+ its sound) and the runs going on now.
+    fn dungeon_runs(&self, state: &AppState, theme: Theme) -> impl IntoElement {
+        let settings = &state.settings;
+        let switch = self.toggle_with_note(
+            "dungeon-runs",
+            "Track dungeon runs",
+            "Dungeons with players inside, in every region, and how many.",
+            settings.dungeon_runs,
+            theme,
+            |s, v| s.dungeon_runs = v,
+        );
+        let group = group("Dungeon runs").child(switch);
+        if !settings.dungeon_runs {
+            return group;
+        }
+        let mut tiers: std::collections::BTreeSet<i64> = state.dungeon_tiers().into_iter().collect();
+        tiers.extend(settings.dungeon_run_tiers.iter().copied());
+        let tiers = tiers
+            .into_iter()
+            .map(|tier| {
+                let st = self.state.clone();
+                div()
+                    .id(("run-tier", tier as usize))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(checkbox(settings.dungeon_run_tiers.contains(&tier), theme))
+                    .child(format!("T{tier}"))
+                    .on_click(move |_, _, cx: &mut App| {
+                        st.update(cx, |s, cx| {
+                            let tiers = &mut s.settings.dungeon_run_tiers;
+                            match tiers.iter().position(|t| *t == tier) {
+                                Some(i) => {
+                                    tiers.remove(i);
+                                }
+                                None => {
+                                    tiers.push(tier);
+                                    tiers.sort();
+                                }
+                            }
+                            s.settings.save();
+                            cx.notify();
+                        })
+                    })
+            })
+            .collect();
+        let size = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child("Alert when")
+            .children(self.stepper("run-players", settings.dungeon_run_players, theme, |s, v| {
+                s.dungeon_run_players = v
+            }))
+            .child(div().text_color(theme.secondary).child("or more players are inside"))
+            .child(
+                self.toggle("snd-dungeon-run", "Sound", settings.sounds.dungeon_run, theme, |s, v| {
+                    s.sounds.dungeon_run = v
+                })
+                .ml_2(),
+            );
+        let runs = state.dungeon_runs();
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .pt_1()
+            .when(runs.is_empty(), |d| {
+                d.child(div().text_color(theme.secondary).child("No runs in these tiers right now"))
+            })
+            .children(runs.iter().map(|(d, distance)| {
+                let n = d.players.unwrap_or(0);
+                let big = n >= settings.dungeon_run_players as i64;
+                let details: Vec<String> = d
+                    .tier
+                    .map(|t| format!("T{t}"))
+                    .into_iter()
+                    .chain(d.region.map(|r| format!("Region {r}")))
+                    .chain(dungeons::distance_string(*distance))
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(d.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(big, |d| d.text_color(status_color(HealthStatus::Healthy)))
+                                    .child(if n == 1 { "1 player".to_string() } else { format!("{n} players") }),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.secondary).child(details.join(" · ")))
+            }));
+        group
+            .child(setting_row("Tiers", 16.0, tiers, None, theme))
+            .child(size)
+            .child(list)
+    }
+
     fn dungeons_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
         let settings = &state.settings;
         vec![
             page_title("Dungeons").into_any_element(),
             self.nearby_dungeons(state, theme).into_any_element(),
+            separator(theme).into_any_element(),
+            self.dungeon_runs(state, theme).into_any_element(),
             separator(theme).into_any_element(),
             group("DPS meter")
                 .child(self.toggle(
@@ -1375,6 +1470,37 @@ fn card_grid(cards: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
         rows.push(div().flex().gap_2().children(row).children(padding));
     }
     div().flex().flex_col().gap_2().children(rows)
+}
+
+/// A settings row: a gray label column, then its choices (wrapping)
+/// and an optional unit.
+fn setting_row(
+    label: &'static str,
+    gap: f32,
+    choices: Vec<gpui::Stateful<gpui::Div>>,
+    unit: Option<&'static str>,
+    theme: Theme,
+) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .w(px(ROW_LABEL_WIDTH))
+                .flex_none()
+                .text_color(theme.secondary)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(gap))
+                .children(choices)
+                .children(unit.map(|u| div().ml_1().text_xs().text_color(theme.secondary).child(u))),
+        )
 }
 
 /// Page heading (15px semibold).

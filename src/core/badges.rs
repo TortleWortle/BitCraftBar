@@ -559,6 +559,7 @@ mod tests {
                 respawn_time: Some(300.0),
                 players: None,
                 tier: Some(3),
+                region: None,
             };
             (d, 10.0)
         };

@@ -43,6 +43,9 @@ pub enum Sound {
     /// T7: people are going into the boss room: a low gong-like call,
     /// up a fifth, twice.
     BossRoom,
+    /// A big group is doing a tracked dungeon (dungeon runs): a rally
+    /// call, three notes up, then again a step higher.
+    DungeonRun,
 }
 
 impl Sound {
@@ -60,6 +63,14 @@ impl Sound {
             Sound::DungeonRespawned => &[(523.3, 0.0, 0.25), (784.0, 0.18, 0.25), (659.3, 0.36, 0.25), (1046.5, 0.54, 0.6)],
             Sound::ProspectSpot => &[(1046.5, 0.0, 0.3), (1046.5, 0.32, 0.5)],
             Sound::BossRoom => &[(392.0, 0.0, 0.3), (587.3, 0.2, 0.45), (392.0, 0.7, 0.3), (587.3, 0.9, 0.6)],
+            Sound::DungeonRun => &[
+                (392.0, 0.0, 0.16),
+                (523.3, 0.13, 0.16),
+                (659.3, 0.26, 0.3),
+                (440.0, 0.62, 0.16),
+                (587.3, 0.75, 0.16),
+                (784.0, 0.88, 0.6),
+            ],
             Sound::BossWeakness => &[(1318.5, 0.0, 0.12), (1318.5, 0.13, 0.12), (1760.0, 0.26, 0.45)],
             Sound::ProspectFound => &[
                 (523.3, 0.0, 0.14),

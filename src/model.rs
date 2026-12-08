@@ -637,6 +637,11 @@ impl Model {
         self.dungeons.list(self.overworld)
     }
 
+    /// Last overworld position (small hex tiles), for dungeon distances.
+    pub fn overworld(&self) -> Option<(f64, f64)> {
+        self.overworld
+    }
+
     /// A nearby dungeon respawned (user request): notification + sound
     /// (once for several characters, `AppState::flush`). Only while online: an offline character's
     /// position is where it logged out, and nobody is playing it. Range =

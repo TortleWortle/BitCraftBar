@@ -35,6 +35,15 @@ pub struct Settings {
     /// Dungeon tiers not listed and not alerted (new tiers show).
     #[serde(default)]
     pub dungeon_hidden_tiers: Vec<i64>,
+    /// Dungeon runs (user request): list the dungeons being run in
+    /// `dungeon_run_tiers` and alert when a group reaches
+    /// `dungeon_run_players` (default off).
+    #[serde(default)]
+    pub dungeon_runs: bool,
+    #[serde(default = "default_run_tiers")]
+    pub dungeon_run_tiers: Vec<i64>,
+    #[serde(default = "default_run_players")]
+    pub dungeon_run_players: u32,
     /// Floating window sections (Plants, Crafts, Trees, …) not shown, by
     /// `Category::key` (user request). A list of what's off, so new
     /// sections show; unknown keys are ignored.
@@ -100,6 +109,14 @@ fn default_cast_bar() -> bool {
 
 fn default_boss_room_players() -> u32 {
     crate::core::dungeon_run::DEFAULT_BOSS_ROOM_PLAYERS
+}
+
+fn default_run_tiers() -> Vec<i64> {
+    crate::core::dungeons::DEFAULT_RUN_TIERS.to_vec()
+}
+
+fn default_run_players() -> u32 {
+    crate::core::dungeons::DEFAULT_RUN_PLAYERS
 }
 
 fn default_dungeon_range() -> u32 {
@@ -171,6 +188,8 @@ pub struct SoundSettings {
     /// T7: 5%+ of the dungeon's players are in the boss room (user
     /// request).
     pub boss_room: bool,
+    /// A big group is doing a tracked dungeon (dungeon runs).
+    pub dungeon_run: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -187,6 +206,7 @@ impl Default for SoundSettings {
             prospect_found: false,
             boss_weakness: false,
             boss_room: false,
+            dungeon_run: false,
             volume: 0.5,
         }
     }
@@ -207,6 +227,7 @@ impl SoundSettings {
             Sound::ProspectFound => self.prospect_found,
             Sound::BossWeakness => self.boss_weakness,
             Sound::BossRoom => self.boss_room,
+            Sound::DungeonRun => self.dungeon_run,
             Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
         }
     }
@@ -315,6 +336,9 @@ impl Default for Settings {
             dungeon_range: default_dungeon_range(),
             dungeon_alert_lead: default_dungeon_lead(),
             dungeon_hidden_tiers: Vec::new(),
+            dungeon_runs: false,
+            dungeon_run_tiers: default_run_tiers(),
+            dungeon_run_players: default_run_players(),
             hidden_sections: Vec::new(),
             silent_sections: Vec::new(),
             prospect_window: false,

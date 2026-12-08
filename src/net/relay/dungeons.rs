@@ -91,8 +91,9 @@ impl Feed {
         self.store.by_num::<super::tables::BuildingDesc>(desc)?.level
     }
 
-    /// Dungeon entrances. Skipped until its name and state are in.
-    pub(super) fn dungeons(&self) -> Vec<Dungeon> {
+    /// Dungeon entrances in this feed's `region`. Skipped until its name
+    /// and state are in.
+    pub(super) fn dungeons(&self, region: i64) -> Vec<Dungeon> {
         self.store
             .all::<DungeonState>()
             .filter_map(|dungeon| {
@@ -120,6 +121,7 @@ impl Feed {
                     respawn_at: network.timestamp.filter(|_| collapsed),
                     respawn_time,
                     players,
+                    region: Some(region),
                     id,
                 })
             })
@@ -474,13 +476,13 @@ mod tests {
         let wanted = feed.wanted_lookups();
         assert!(wanted.contains("SELECT * FROM building_desc WHERE id = 853770752"));
         assert!(wanted.contains("SELECT * FROM interior_network_desc WHERE building_id = 853770752"));
-        assert!(feed.dungeons().is_empty());
+        assert!(feed.dungeons(9).is_empty());
         feed.store.apply(&[update("building_desc", &[], &[
             "[1785852446, [[999, 1, 0, 0, 0, 0, 0, 6000, 6000, 0, [], 0, false, 0, 0]], \"Giant Skitch Dungeon\"]",
             "[853770752, [[999, 2, 0, 0, 0, 0, 0, 6000, 6000, 0, [], 0, false, 0, 0]], \"Abandoned Immortal Outpost\"]",
         ])]);
         feed.store.apply(&[update("interior_network_desc", &[], &["[853770752, [4, {}], 120, 300, [81], false, false]"])]);
-        let mut list = feed.dungeons();
+        let mut list = feed.dungeons(9);
         list.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(list, vec![
             Dungeon {
@@ -494,6 +496,7 @@ mod tests {
                 respawn_time: None,
                 players: Some(2),
                 tier: Some(1),
+                region: Some(9),
             },
             Dungeon {
                 id: "2".into(),
@@ -506,11 +509,12 @@ mod tests {
                 respawn_time: Some(300.0),
                 players: None,
                 tier: Some(2),
+                region: Some(9),
             },
         ]);
         // Cleared (boss beaten): the timestamp is the collapse time first.
         feed.store.apply(&[update("dimension_network_state", &["[1, 1, 0, 0, 11, 399, false]"], &["[1, 1, 1796045748047, 0, 11, 399, false]"])]);
-        let cleared = feed.dungeons().into_iter().find(|d| d.id == "1").unwrap();
+        let cleared = feed.dungeons(9).into_iter().find(|d| d.id == "1").unwrap();
         assert_eq!((cleared.collapses_at, cleared.respawn_at, cleared.is_open()), (Some(1796045748.047), None, false));
     }
 }

@@ -254,7 +254,7 @@ character search.
   `dungeon_alert_lead`; user request: "alert 5-10 seconds before the
   dungeon opens"); the respawn alert always plays its **sound**, no
   checkbox (user request: range Off = no alert and no sound, any range
-  = on); *DPS meter*: show the
+  = on); *Dungeon runs* (see Dungeon runs); *DPS meter*: show the
   meter; *Araknir Den (T7)* (user request: everything T7 together): the
   boss defenseless sound, the cast bar (note: only the defenseless phase
   in the T7 dungeon, user request), the **boss room alert** player count
@@ -736,6 +736,48 @@ a while, user request, then removed: "I don't think it's needed".)
 - Not seen on screen yet (only built and unit-tested). Turns green
   once the prize is found, like the prospecting window's map.
 
+## Dungeon runs
+
+User request: "a type of dungeon tracker with a separate toggle that
+tracks when dungeons are being done and how big the group is", tiers
+selectable; "get alerted when a big group is doing a T3 or T7 dungeon
+… so I can join". `core::dungeons::{runs, DungeonRuns}` (tested),
+`AppState::alert_dungeon_runs` / `dungeon_runs`.
+
+- **A run** = a dungeon that's open (not cleared, not collapsed) with
+  players inside (`Dungeon::run_players`, from
+  `interior_player_count_state`, already in the nearby dungeons data).
+  Every mirrored region, no range: joining means traveling anyway.
+- **Settings** (main window *Dungeons* page, *Dungeon runs* group, its
+  own switch, default **off**): **tiers** to track (checkboxes: every
+  tier seen plus the tracked ones; default **T3, T7**, the user's
+  example; unknown tier never tracked), the **group size** that alerts
+  ("Alert when − 10 + or more players are inside", default **10**,
+  1–99) and its **Sound** on the same line (default off, like the
+  others). Independent of the nearby dungeons range and tier filter.
+- **List** (same group, while on): the runs in the tracked tiers,
+  biggest group first: name, "42 players" (green once at the alert
+  size), "T7 · Region 17 · 3,200 tiles" (distance from the first
+  loaded character's last overworld position). Not in the popup or
+  floating windows (not asked for).
+- **Alert**: notification "Dungeon run — 42 players in Araknir Den
+  (T7) · Region 17 · 3,200 tiles away" + the rally sound, **once per
+  run** when its group reaches the size. The run ends when the dungeon
+  empties, is cleared or collapses; the next run alerts again. Dipping
+  under the size and back isn't a new run. A group already that big
+  when first seen (app start, switch turned on) alerts too: the point
+  is joining it. Run by `AppState`, not per character: every
+  character follows every region, so the data is the same; it reads
+  the first character that's done loading, has no character name in
+  the title and plays the sound unless **every** character is muted.
+  Also while the characters are offline (it's about logging in to
+  join).
+- **Unverified**: how `interior_player_count_state` counts (offline
+  players? spectators at the entrance?). Probed 2026-12-08 ~11:40 CET
+  in regions 9, 14 and 17: every dungeon at 0, and no offline
+  player's position was in any dungeon room, so no run could be
+  compared. Its rows are per dungeon network, updated live.
+
 ## DPS meter
 
 User request ("a dps meter window like WoW addons often have", for the
@@ -1126,6 +1168,7 @@ didn't silence the craft finished sound. Tested in `model.rs`. Sent for:
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
 | Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; its `DungeonProfile::boss_room_alert`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeon_run::BossRoomAlert`, run by `DungeonRun::update`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, *Araknir Den (T7)* group, "Boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
+| Dungeon run | User request. A dungeon of a tracked tier is being run by a group of at least N players (see Dungeon runs): "Dungeon run — 42 players in Araknir Den (T7) · Region 17 · 3,200 tiles away". Once per run, for every character together (no name in the title). Sound: see Sounds. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
 animals need care can be switched off per section (main window *Trackers*, the card's speaker).
@@ -1156,7 +1199,8 @@ notification, see Prospecting): **on the next step's spot** and **step
 found**, the **T7 boss turning defenseless** (user request; see T7
 boss weakness), and **5%+ of the T7 dungeon's players in its boss
 room** (user request; with its notification; the player count is a
-setting). The **escaped fish** sound (four quick
+setting), and a **big group doing a tracked dungeon** (user request;
+with its notification, see Dungeon runs). The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
 which is switched per rarity (see Notifications). Likewise the **drop**
 sound (a bright sparkle: two quick high notes, then higher) and the
@@ -1179,6 +1223,7 @@ three quick rising notes = trade request, a bell up, down, then up an
 octave = dungeon respawned, a soft high double ping = on the prospecting
 spot, two quick high notes and a higher one = T7 boss defenseless,
 a low call up a fifth, twice = T7 boss room filling,
+a rally call (three notes up, then again a step higher) = dungeon run,
 a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
@@ -1231,7 +1276,8 @@ src/core/          No GPUI, no I/O (unit-tested):
   dungeons.rs      Dungeon entrances seen from outside: Dungeon,
                    DungeonTracker (respawn detection), DungeonFilter
                    (range / global, hidden tiers), NearbyDungeons (the
-                   model's bundle of the three)
+                   model's bundle of the three), runs + DungeonRuns
+                   (dungeon runs, big group alerts)
   status.rs        HealthStatus (healthy < warning < alert) + StatusMonitor
   trackers.rs      Experience/Stamina/Satiation/Craft/Plant/PassiveCraft
                    trackers + ActivityCheck
@@ -1581,7 +1627,8 @@ game token was rejected: account risk, and the relay has the same data.
   takes minutes (3–5 min after the collapse for the dungeons seen), not
   hours. `dungeon_state` doesn't list the "ancient ruin" interiors
   (dimension type `ancientRuin`, 1–4h respawns); not tracked.
-  The hub sends `NetEvent::Dungeons` on change.
+  Each dungeon carries its feed's region (`Dungeon::region`, shown in
+  the dungeon runs list). The hub sends `NetEvent::Dungeons` on change.
 - **Gather target** (`Feed::gather`, player region): `extract_outcome_state`
   = [entity_id, target_entity_id, last_timestamp, damage, is_crit]
   (updated per hit; verified while chopping: −30 health per hit every
@@ -1882,7 +1929,10 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   `tree_stash`, `animal_lure`; default off; `muted`: kinds without
   sound), `dungeon_range` (small hex tiles, 0 = off, default 1000),
   `dungeon_alert_lead` (seconds before a respawn, 0 = when it opens,
-  default 10), `dungeon_hidden_tiers` (default none), `hidden_sections` /
+  default 10), `dungeon_hidden_tiers` (default none), `dungeon_runs`
+  (default off), `dungeon_run_tiers` (default `[3, 7]`),
+  `dungeon_run_players` (default 10), `sounds.dungeon_run` (default
+  off), `hidden_sections` /
   `silent_sections` (floating window sections not shown / not notifying,
   by key: `plants`, `crafts`, `passive`, `trees`, `animals`, `traps`,
   `fishing`, `sifters`, `surveyors`, `other`; default none),
