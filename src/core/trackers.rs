@@ -246,6 +246,10 @@ pub struct Craft {
     pub skill: Option<i64>,
     /// Building's claim and position (hover text).
     pub site: Site,
+    /// Owned by the character (false: a craft they help with).
+    pub own: bool,
+    /// The player's latest action is on it ([`CraftInfo::targeted`]).
+    pub targeted: bool,
     /// Last progress made by the player (see [`CraftTracker::mark_worked`]).
     pub worked_at: Option<f64>,
     /// The player's own progress (time, progress), last `ETA_WINDOW`
@@ -429,9 +433,16 @@ impl CraftTracker {
 
     /// (id, skill, time) of each craft whose latest progress isn't
     /// attributed to the player (yet): the model checks it against XP.
+    /// When the player's latest action is on one of the crafts, only that
+    /// one can be theirs (user report: after helping someone and starting
+    /// their own, the other player's progress on the helped craft came
+    /// with the player's XP in the same skill, and the current craft
+    /// flipped between the two).
     pub fn unattributed(&self) -> Vec<(String, Option<i64>, f64)> {
+        let any_targeted = self.crafts.values().any(|c| c.targeted);
         self.crafts
             .values()
+            .filter(|c| !any_targeted || c.targeted)
             .filter_map(|c| {
                 let t = c.last_progress_at?;
                 (c.worked_at != Some(t)).then(|| (c.id.clone(), c.skill, t))
@@ -479,6 +490,8 @@ impl CraftTracker {
                 tier: info.tier,
                 skill: info.skill,
                 site: info.site.clone(),
+                own: info.own,
+                targeted: info.targeted,
                 worked_at: None,
                 samples: Vec::new(),
                 eta_end: None,
@@ -489,6 +502,8 @@ impl CraftTracker {
             entry.tier = info.tier;
             entry.building = info.building.clone();
             entry.site = info.site.clone();
+            entry.own = info.own;
+            entry.targeted = info.targeted;
             entry.total = info.total;
             // Live updates are fresher; never move backwards.
             entry.progress = entry.progress.max(info.progress);
@@ -1017,6 +1032,8 @@ mod tests {
             kind: None,
             tier: None,
             site: Site::default(),
+            own: true,
+            targeted: false,
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1055,6 +1072,8 @@ mod tests {
             kind: None,
             tier: None,
             site: Site::default(),
+            own: true,
+            targeted: false,
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1107,6 +1126,8 @@ mod tests {
             kind: None,
             tier: None,
             site: Site::default(),
+            own: true,
+            targeted: false,
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1183,6 +1204,8 @@ mod tests {
             kind: None,
             tier: None,
             site: Site::default(),
+            own: true,
+            targeted: false,
             skill: None,
         };
         let mut crafts = CraftTracker::default();
@@ -1202,6 +1225,39 @@ mod tests {
     }
 
     #[test]
+    fn only_the_targeted_craft_can_be_the_players() {
+        let info = |id: &str, progress, own, targeted| CraftInfo {
+            id: id.into(),
+            name: "Thread".into(),
+            building: None,
+            progress,
+            total: 100,
+            completed: false,
+            kind: None,
+            tier: None,
+            site: Site::default(),
+            own,
+            targeted,
+            skill: None,
+        };
+        let ids = |crafts: &CraftTracker| {
+            let mut ids: Vec<String> = crafts.unattributed().into_iter().map(|(id, _, _)| id).collect();
+            ids.sort();
+            ids
+        };
+        let mut crafts = CraftTracker::default();
+        crafts.update(&[info("1", 10, false, false), info("2", 10, true, true)]);
+        // Both progress; the player's latest action is on their own (2):
+        // the helped craft's progress is the other player's.
+        crafts.handle_progress("1", 20, 100.0);
+        crafts.handle_progress("2", 20, 100.0);
+        assert_eq!(ids(&crafts), ["2"]);
+        // No action on any craft known: the XP rule decides for each.
+        crafts.update(&[info("1", 20, false, false), info("2", 20, true, false)]);
+        assert_eq!(ids(&crafts), ["1", "2"]);
+    }
+
+    #[test]
     fn craft_progress_never_goes_back() {
         let mut crafts = CraftTracker::default();
         crafts.update(&[CraftInfo {
@@ -1214,6 +1270,8 @@ mod tests {
             kind: None,
             tier: None,
             site: Site::default(),
+            own: true,
+            targeted: false,
             skill: None,
         }]);
         crafts.handle_progress("1", 12, 5.0);

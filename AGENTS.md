@@ -1733,8 +1733,12 @@ game token was rejected: account risk, and the relay has the same data.
   followed by id (`progressive_action_state WHERE entity_id = …`, plus
   its recipe, `building_state` and `location_state` lookups) until 30
   min after the player's last action on it. From then on it's a normal
-  craft (list, badges, progress bar, own-progress rule, "Craft finished"
-  alert), including when the owner finishes it while you're away. It
+  craft (list, progress bar, own-progress rule, "Craft finished"
+  alert), including when the owner finishes it while you're away,
+  **except the floating windows' and main window cards' Crafts badges /
+  chips**: those only list the character's **own** crafts (user request;
+  `CraftInfo::own` = owner is the character, filtered in
+  `floating::section_badges`). The popup's craft list still has both. It
   shows up with the player's first action on it, so an action that
   finishes a craft not seen before isn't an alert (already finished when
   first seen). A restart only finds it again from an action in the last
@@ -1945,7 +1949,14 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   (`last_progress_at`) still shows in the crafts list and badges (it is
   progressing). Limit: someone else's progress while the player gains XP
   in the same skill elsewhere counts as the player's. Recipes without XP
-  count as own.
+  count as own. **Latest action wins** (user report: after helping
+  someone's craft and starting their own, the floating window's craft
+  bar flipped between the two, since the other player kept progressing
+  theirs while the player gained XP in the same skill): when the
+  player's latest `player_action_state` row (any layer, newest start)
+  has the building + recipe of a tracked craft (`CraftInfo::targeted`),
+  only that craft can get the player's progress
+  (`CraftTracker::unattributed`); otherwise the XP rule decides alone.
 - **Passive craft done** = reported complete **or** computed end time
   passed (start + recipe `time_requirement`; `passive_craft_timer` is
   private). Duration doesn't account for speed bonuses, so it's an

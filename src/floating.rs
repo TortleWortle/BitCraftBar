@@ -546,7 +546,12 @@ fn section_badges(m: &Model, section: Category) -> Option<Vec<Badge>> {
             list.sort_by(|a, b| (a.state, &a.kind, a.tier).cmp(&(b.state, &b.kind, b.tier)));
             list
         }
-        Category::Crafts => badges::crafts(&m.crafts.sorted(), now, m.crafts.active_window, &m.claims()),
+        // Only the character's own crafts (user request): ones they help
+        // with still show as the current work and alert when done.
+        Category::Crafts => {
+            let own: Vec<_> = m.crafts.sorted().into_iter().filter(|c| c.own).collect();
+            badges::crafts(&own, now, m.crafts.active_window, &m.claims())
+        }
         Category::Passive => {
             if !m.passive.has_loaded {
                 return None;

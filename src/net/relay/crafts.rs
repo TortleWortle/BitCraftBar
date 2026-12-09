@@ -145,6 +145,13 @@ impl Feed {
     /// Active crafts. Total = recipe `actions_required` × craft_count
     /// (matches REST `totalActionsRequired`).
     pub(super) fn crafts(&self) -> Vec<CraftInfo> {
+        // The player's latest action (any layer): (target, recipe).
+        let latest = self
+            .store
+            .all::<PlayerActionState>()
+            .filter_map(|a| Some((a.target?, a.recipe?, a.start?)))
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(target, recipe, _)| (target, recipe));
         self.tracked_crafts()
             .map(|craft| {
                 let recipe = craft.recipe.and_then(|r| self.store.by_num::<CraftingRecipeDesc>(r));
@@ -161,6 +168,10 @@ impl Feed {
                     tier,
                     skill: recipe.as_ref().and_then(|r| r.skill),
                     site: self.site(craft.building.as_deref()),
+                    own: craft.owner.as_ref() == Some(&self.user),
+                    targeted: latest.as_ref().is_some_and(|(target, recipe)| {
+                        craft.building.as_ref() == Some(target) && craft.recipe == Some(*recipe)
+                    }),
                     id: craft.id,
                 }
             })

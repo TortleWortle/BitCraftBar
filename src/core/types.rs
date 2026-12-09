@@ -39,6 +39,12 @@ pub struct CraftInfo {
     /// player's own when they gained XP in it (others can work on it too).
     pub skill: Option<i64>,
     pub site: Site,
+    /// Owned by the character (false: another player's craft they help
+    /// with).
+    pub own: bool,
+    /// The player's latest action is on it (relay `player_action_state`:
+    /// its building and recipe).
+    pub targeted: bool,
 }
 
 /// One passive craft (relay `passive_craft_state`).
