@@ -166,6 +166,8 @@ pub struct ThreatStanding {
     pub top_player: String,
     /// Highest threat of anyone else (0 when alone on the list).
     pub next: f64,
+    /// The enemy's max health (the threat alert skips small ones).
+    pub max_health: Option<f64>,
 }
 
 impl ThreatStanding {
@@ -173,6 +175,62 @@ impl ThreatStanding {
     pub fn fraction(&self) -> f64 {
         if self.top > 0.0 { (self.mine / self.top).clamp(0.0, 1.0) } else { 1.0 }
     }
+}
+
+/// Default threat alert: at 90% of the top threat (user request).
+pub const DEFAULT_THREAT_ALERT_PERCENT: u32 = 90;
+/// The threat alert only sounds for enemies with more max health than
+/// this (user request: "only for enemies > 1k hp").
+pub const THREAT_ALERT_MIN_HEALTH: f64 = 1000.0;
+/// The threat alert re-arms once the player's share drops this far (of
+/// the top threat) under the alert's, so hovering around it doesn't
+/// repeat the sound.
+const THREAT_REARM: f64 = 0.1;
+
+/// Threat sound cue (user request: a sound when threat reaches a set
+/// percent of the top threat): once per crossing, re-armed below the
+/// line by [`THREAT_REARM`] or when there's no standing (fight over,
+/// off the list). Alone on the list (nobody else has threat) doesn't
+/// count: you'd be at 100% on every mob you solo.
+#[derive(Debug)]
+pub struct ThreatCue {
+    armed: bool,
+}
+
+impl Default for ThreatCue {
+    fn default() -> Self {
+        ThreatCue { armed: true }
+    }
+}
+
+impl ThreatCue {
+    /// `at`: the alert's share of the top threat (0-1). True = play it.
+    pub fn update(&mut self, standing: Option<&ThreatStanding>, at: f64) -> bool {
+        let fraction = standing
+            .filter(|t| t.next > 0.0 && t.max_health.is_some_and(|h| h > THREAT_ALERT_MIN_HEALTH))
+            .map_or(0.0, ThreatStanding::fraction);
+        if fraction >= at && self.armed {
+            self.armed = false;
+            return true;
+        }
+        if fraction < at - THREAT_REARM {
+            self.armed = true;
+        }
+        false
+    }
+}
+
+/// One row of the meter's threat view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreatRow {
+    /// 1-based, by threat.
+    pub rank: usize,
+    pub player: String,
+    pub name: Option<String>,
+    pub threat: f64,
+    /// Of the top threat (0-1).
+    pub share: f64,
+    pub is_self: bool,
 }
 
 /// One meter row.
@@ -297,14 +355,7 @@ impl Segment {
     /// then the first spawned: the boss over its adds), when they're on
     /// its aggro list.
     pub fn threat(&self, user: &str) -> Option<ThreatStanding> {
-        let (_, enemy) = self
-            .enemies
-            .iter()
-            .filter(|(_, e)| e.alive && e.threat.contains_key(user))
-            .max_by(|(a_id, a), (b_id, b)| {
-                let id = |s: &str| s.parse::<i64>().unwrap_or(i64::MAX);
-                a.max_health.unwrap_or(0.0).total_cmp(&b.max_health.unwrap_or(0.0)).then(id(b_id).cmp(&id(a_id)))
-            })?;
+        let enemy = self.main_threat_enemy(|e| e.threat.contains_key(user))?;
         let mine = enemy.threat[user];
         let (next_player, next) = enemy
             .threat
@@ -316,7 +367,50 @@ impl Segment {
             Some(p) if next > mine => (p, next),
             _ => (user.to_string(), mine),
         };
-        Some(ThreatStanding { mine, top, top_player, next })
+        Some(ThreatStanding { mine, top, top_player, next, max_health: enemy.max_health })
+    }
+
+    /// The group's main live enemy (the biggest, then the first spawned)
+    /// among those passing `keep`.
+    fn main_threat_enemy(&self, keep: impl Fn(&Enemy) -> bool) -> Option<&Enemy> {
+        self.enemies
+            .iter()
+            .filter(|(_, e)| e.alive && keep(e))
+            .max_by(|(a_id, a), (b_id, b)| {
+                let id = |s: &str| s.parse::<i64>().unwrap_or(i64::MAX);
+                a.max_health.unwrap_or(0.0).total_cmp(&b.max_health.unwrap_or(0.0)).then(id(b_id).cmp(&id(a_id)))
+            })
+            .map(|(_, e)| e)
+    }
+
+    /// The main live enemy's aggro list (the DPS meter's threat view,
+    /// user request), most threat first; the same enemy as
+    /// [`Self::threat`] when the player is on it.
+    pub fn threat_rows(&self, user: &str) -> Vec<ThreatRow> {
+        let Some(enemy) = self
+            .main_threat_enemy(|e| e.threat.contains_key(user))
+            .or_else(|| self.main_threat_enemy(|e| !e.threat.is_empty()))
+        else {
+            return Vec::new();
+        };
+        let top = enemy.threat.values().copied().fold(0.0, f64::max);
+        let mut rows: Vec<ThreatRow> = enemy
+            .threat
+            .iter()
+            .map(|(player, &threat)| ThreatRow {
+                rank: 0,
+                player: player.clone(),
+                name: self.names.get(player).cloned(),
+                threat,
+                share: if top > 0.0 { threat / top } else { 0.0 },
+                is_self: player == user,
+            })
+            .collect();
+        rows.sort_by(|a, b| b.threat.total_cmp(&a.threat).then(a.player.cmp(&b.player)));
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.rank = i + 1;
+        }
+        rows
     }
 
     pub fn name_of(&self, player: &str) -> Option<&str> {
@@ -589,12 +683,44 @@ mod tests {
         meter.update("me", &[boss.clone()], Some(380), 1.0);
         let t = meter.segment().unwrap().threat("me").unwrap();
         assert!(t.top_player == "me" && t.fraction() == 1.0 && t.next == 800.0);
+        let rows = meter.segment().unwrap().threat_rows("me");
+        assert_eq!(rows.iter().map(|r| (r.rank, r.player.as_str(), r.is_self)).collect::<Vec<_>>(), [(1, "me", true), (2, "tank", false)]);
+        assert!((rows[1].share - 800.0 / 900.0).abs() < 1e-9);
         // Not on the list, or the enemy dead: nothing.
         boss.threat = vec![threat(1, "tank", 800.0)];
         meter.update("me", &[boss], Some(380), 2.0);
         assert_eq!(meter.segment().unwrap().threat("me"), None);
+        // The view still lists the boss's aggro list.
+        assert_eq!(meter.segment().unwrap().threat_rows("me").len(), 1);
         meter.update("me", &[], Some(380), 3.0);
         assert_eq!(meter.segment().unwrap().threat("me"), None);
+    }
+
+    #[test]
+    fn threat_cue_once_per_crossing() {
+        let standing = |mine: f64, other: f64| {
+            let (top, top_player) = if mine >= other { (mine, "me") } else { (other, "tank") };
+            ThreatStanding { mine, top, top_player: top_player.into(), next: other, max_health: Some(2500.0) }
+        };
+        let mut cue = ThreatCue::default();
+        assert!(!cue.update(Some(&standing(500.0, 1000.0)), 0.9));
+        assert!(cue.update(Some(&standing(900.0, 1000.0)), 0.9));
+        // Still above, on top, dipping a little: once.
+        assert!(!cue.update(Some(&standing(1200.0, 1000.0)), 0.9));
+        assert!(!cue.update(Some(&standing(850.0, 1000.0)), 0.9));
+        assert!(!cue.update(Some(&standing(950.0, 1000.0)), 0.9));
+        // Well under re-arms.
+        assert!(!cue.update(Some(&standing(700.0, 1000.0)), 0.9));
+        assert!(cue.update(Some(&standing(950.0, 1000.0)), 0.9));
+        // Fight over re-arms; alone on the list never sounds.
+        assert!(!cue.update(None, 0.9));
+        assert!(!cue.update(Some(&standing(300.0, 0.0)), 0.9));
+        assert!(cue.update(Some(&standing(300.0, 10.0)), 0.9));
+        // Small enemies (1k max health or less) never sound.
+        let mut cue = ThreatCue::default();
+        let small = ThreatStanding { max_health: Some(1000.0), ..standing(950.0, 1000.0) };
+        assert!(!cue.update(Some(&small), 0.9));
+        assert!(!cue.update(Some(&ThreatStanding { max_health: None, ..small }), 0.9));
     }
 
     #[test]

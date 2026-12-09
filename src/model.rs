@@ -130,6 +130,10 @@ pub struct Model {
     /// Other players in the T7 boss room that alert (setting; set by
     /// `AppState`).
     pub boss_room_players: u32,
+    /// Threat alert at this percent of the top threat (setting; set by
+    /// `AppState`).
+    pub threat_alert_percent: u32,
+    threat_cue: crate::core::combat::ThreatCue,
     /// Times searches from step 0 to the prize (setting `prospect_timer`).
     pub prospect_timer: prospecting::Stopwatch,
     /// Gather target whose death was handled (alerted or skipped).
@@ -212,6 +216,8 @@ impl Model {
             located_ping: None,
             prospect_cues: prospecting::Cues::default(),
             boss_room_players: dungeon_run::DEFAULT_BOSS_ROOM_PLAYERS,
+            threat_alert_percent: crate::core::combat::DEFAULT_THREAT_ALERT_PERCENT,
+            threat_cue: Default::default(),
             prospect_timer: prospecting::Stopwatch::default(),
             gather_dead_handled: None,
             gather_alert_at: None,
@@ -424,6 +430,12 @@ impl Model {
                 // Same enemy type in one dungeon room = one group.
                 let room = self.position.filter(|_| self.dungeon.in_dungeon()).map(|p| p.dimension);
                 self.dps.update(&self.user_id, &fights, room, now);
+                // Threat sound (user request; dungeon rooms only, like
+                // the cast bar's threat bar).
+                let standing = room.and_then(|_| self.dps.segment()?.threat(&self.user_id));
+                if self.threat_cue.update(standing.as_ref(), self.threat_alert_percent as f64 / 100.0) {
+                    self.sound(Sound::Threat);
+                }
             }
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);

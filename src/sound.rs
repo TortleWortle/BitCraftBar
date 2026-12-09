@@ -46,6 +46,9 @@ pub enum Sound {
     /// A big group is doing a tracked dungeon (dungeon runs): a rally
     /// call, three notes up, then again a step higher.
     DungeonRun,
+    /// Threat reached the alert's share of the top threat: a quick
+    /// high-low warble, twice.
+    Threat,
 }
 
 impl Sound {
@@ -71,6 +74,7 @@ impl Sound {
                 (587.3, 0.75, 0.16),
                 (784.0, 0.88, 0.6),
             ],
+            Sound::Threat => &[(987.8, 0.0, 0.1), (740.0, 0.1, 0.1), (987.8, 0.2, 0.1), (740.0, 0.3, 0.3)],
             Sound::BossWeakness => &[(1318.5, 0.0, 0.12), (1318.5, 0.13, 0.12), (1760.0, 0.26, 0.45)],
             Sound::ProspectFound => &[
                 (523.3, 0.0, 0.14),

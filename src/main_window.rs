@@ -1112,11 +1112,45 @@ impl MainWindow {
             )
     }
 
+    /// Threat alert (user request: optional sound when threat reaches a
+    /// set percent of the top threat, default 90%): the percent in 5%
+    /// steps and the sound switch on one line.
+    fn threat_setting(&self, state: &AppState, theme: Theme) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child("Threat alert at")
+            .children(self.stepper_by("threat-alert", state.settings.threat_alert_percent, (5, 10, 100), "%", theme, |s, v| {
+                s.threat_alert_percent = v
+            }))
+            .child(div().text_color(theme.secondary).child("of the top threat"))
+            .child(
+                self.toggle("snd-threat", "Sound", state.settings.sounds.threat, theme, |s, v| s.sounds.threat = v)
+                    .ml_2(),
+            )
+    }
+
     /// − N + around a player count setting (1–99), saved on click.
     fn stepper(
         &self,
         id: &'static str,
         value: u32,
+        theme: Theme,
+        set: fn(&mut Settings, u32),
+    ) -> [gpui::AnyElement; 3] {
+        self.stepper_by(id, value, (1, 1, 99), "", theme, set)
+    }
+
+    /// − N + with a step and bounds (`(step, min, max)`) and a unit
+    /// after the number ("%").
+    fn stepper_by(
+        &self,
+        id: &'static str,
+        value: u32,
+        (by, min, max): (u32, u32, u32),
+        unit: &'static str,
         theme: Theme,
         set: fn(&mut Settings, u32),
     ) -> [gpui::AnyElement; 3] {
@@ -1133,15 +1167,15 @@ impl MainWindow {
                 .into_any_element()
         };
         [
-            step(0, "−", value.saturating_sub(1).max(1)),
+            step(0, "−", value.saturating_sub(by).max(min)),
             div()
                 .min_w(px(20.0))
                 .flex()
                 .justify_center()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(value.to_string())
+                .child(format!("{value}{unit}"))
                 .into_any_element(),
-            step(1, "+", (value + 1).min(99)),
+            step(1, "+", (value + by).min(max)),
         ]
     }
 
@@ -1269,6 +1303,22 @@ impl MainWindow {
                     theme,
                     |s, v| s.dps_meter = v,
                 ))
+                .child(self.toggle_with_note(
+                    "cast-bar",
+                    "Show cast bar",
+                    "Shows when the defenseless ability is ready.",
+                    settings.cast_bar,
+                    theme,
+                    |s, v| s.cast_bar = v,
+                ))
+                .child(self.toggle(
+                    "cast-bar-threat",
+                    "Show threat in cast bar",
+                    settings.cast_bar_threat,
+                    theme,
+                    |s, v| s.cast_bar_threat = v,
+                ))
+                .child(self.threat_setting(state, theme))
                 .into_any_element(),
             separator(theme).into_any_element(),
             // T7 dungeon (Araknir Den) only (user request: its own group).
@@ -1279,14 +1329,6 @@ impl MainWindow {
                     settings.sounds.boss_weakness,
                     theme,
                     |s, v| s.sounds.boss_weakness = v,
-                ))
-                .child(self.toggle_with_note(
-                    "cast-bar",
-                    "Show cast bar",
-                    "Shows when the defenseless ability is ready.",
-                    settings.cast_bar,
-                    theme,
-                    |s, v| s.cast_bar = v,
                 ))
                 .child(self.boss_room_setting(state, theme))
                 .into_any_element(),

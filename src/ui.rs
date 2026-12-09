@@ -262,6 +262,7 @@ impl AppState {
             m.dungeons.filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
             m.dungeons.lead = self.settings.dungeon_alert_lead as f64;
             m.boss_room_players = self.settings.boss_room_players;
+            m.threat_alert_percent = self.settings.threat_alert_percent;
             for command in m.take_commands() {
                 let _ = self.net.send(command);
             }

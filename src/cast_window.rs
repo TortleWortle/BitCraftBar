@@ -113,7 +113,11 @@ impl Render for CastWindow {
         };
         let mut fill = rgb(color);
         fill.a = 0.75;
-        let threat = user.as_deref().and_then(|u| segment?.threat(u)).map(|t| t.fraction());
+        let threat = user
+            .as_deref()
+            .filter(|_| state.settings.cast_bar_threat)
+            .and_then(|u| segment?.threat(u))
+            .map(|t| t.fraction());
         div()
             .size_full()
             .relative()

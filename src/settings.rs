@@ -91,16 +91,32 @@ pub struct Settings {
     /// character (user request; toggled on the meter).
     #[serde(default)]
     pub dps_claim_only: bool,
+    /// The DPS meter lists threat instead of damage (user request;
+    /// toggled on the meter).
+    #[serde(default)]
+    pub dps_show_threat: bool,
     /// The boss cast bar, a thin window of the meter's windups (user
     /// request; default on, user request) and where it was moved.
     #[serde(default = "default_cast_bar")]
     pub cast_bar: bool,
     #[serde(default)]
     pub cast_bar_origin: Option<(f32, f32)>,
+    /// The threat bar along the cast bar's bottom (user request; default
+    /// on).
+    #[serde(default = "default_cast_bar")]
+    pub cast_bar_threat: bool,
     /// T7 boss room alert: this many other players in the boss room (user
     /// request, default 8).
     #[serde(default = "default_boss_room_players")]
     pub boss_room_players: u32,
+    /// Threat alert: the player's threat at this percent of the top
+    /// threat (user request, default 90; its sound is `sounds.threat`).
+    #[serde(default = "default_threat_alert_percent")]
+    pub threat_alert_percent: u32,
+}
+
+fn default_threat_alert_percent() -> u32 {
+    crate::core::combat::DEFAULT_THREAT_ALERT_PERCENT
 }
 
 fn default_cast_bar() -> bool {
@@ -190,6 +206,8 @@ pub struct SoundSettings {
     pub boss_room: bool,
     /// A big group is doing a tracked dungeon (dungeon runs).
     pub dungeon_run: bool,
+    /// Threat reached `threat_alert_percent` of the top (user request).
+    pub threat: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -207,6 +225,7 @@ impl Default for SoundSettings {
             boss_weakness: false,
             boss_room: false,
             dungeon_run: false,
+            threat: false,
             volume: 0.5,
         }
     }
@@ -228,6 +247,7 @@ impl SoundSettings {
             Sound::BossWeakness => self.boss_weakness,
             Sound::BossRoom => self.boss_room,
             Sound::DungeonRun => self.dungeon_run,
+            Sound::Threat => self.threat,
             Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
         }
     }
@@ -351,9 +371,12 @@ impl Default for Settings {
             minimap_scale: None,
             dps_meter: false,
             dps_claim_only: false,
+            dps_show_threat: false,
             cast_bar: default_cast_bar(),
             cast_bar_origin: None,
+            cast_bar_threat: default_cast_bar(),
             boss_room_players: default_boss_room_players(),
+            threat_alert_percent: default_threat_alert_percent(),
         }
     }
 }

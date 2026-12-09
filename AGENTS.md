@@ -255,9 +255,12 @@ character search.
   dungeon opens"); the respawn alert always plays its **sound**, no
   checkbox (user request: range Off = no alert and no sound, any range
   = on); *Dungeon runs* (see Dungeon runs); *DPS meter*: show the
-  meter; *Araknir Den (T7)* (user request: everything T7 together): the
-  boss defenseless sound, the cast bar (note: only the defenseless phase
-  in the T7 dungeon, user request), the **boss room alert** player count
+  meter, show the cast bar (note: only the defenseless phase in the T7
+  dungeon, user request), show threat in the cast bar, the **threat
+  alert** percent with its *Sound* checkbox (user request: the cast bar
+  between the meter and the threat alert; see DPS meter, Threat alert);
+  *Araknir Den (T7)* (user request: everything T7 together): the
+  boss defenseless sound, the **boss room alert** player count
   with its *Sound* checkbox on the same line (user request). The DPS meter's acknowledgement note (the user's wording) was
   dropped in the design. See DPS meter, Notifications.
 - **Mining**, **Forestry**, **Hunting**: drop alerts (see Drops).
@@ -917,8 +920,19 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   region 14: 92 members). Filtered rows are ranked among themselves (the
   character's row always shows); DPS and share stay of the whole fight;
   footer "Claim 1,234 DPS (40%) · group 3,000", "6 of 18".
+- **Threat view** (user request: "a toggle on the dps meter to show
+  threat instead"): "DPS" / "Threat" in the meter's header, saved as
+  `dps_show_threat`. Threat replaces the player rows and footer with the
+  aggro list of the same enemy as the cast bar's threat bar (the main
+  live enemy the player is on, else the main one with any threat;
+  `Segment::threat_rows`, tested): rank, name, threat, % of the top
+  threat, bar = that share; the character's row in the threat bar
+  colors, others blue. Same 15 rows / scroll / pinned own row; the claim
+  filter applies (ranks among themselves). Footer "Threat", "N players".
+  Everything above the rows (room lines, In Combat, windups, pull)
+  stays.
 - **Window**: header (enemy name, "×3" when the group has seen several,
-  timer, All / Claim, ✕), the final room line, the **Room** line (mobs), the **Boss door**
+  timer, DPS / Threat, All / Claim, ✕), the final room line, the **Room** line (mobs), the **Boss door**
   line (T7),
   the **In Combat** line (health bar of the fight's live enemies
   together, "2 alive" / "1 alive" on the right; labels user request,
@@ -964,7 +978,7 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   "Defenseless" (e.g. in the first room). One window, for the first
   tracked character in a dungeon room; open while one is (`sync`, 1s
   tick), closed otherwise; works without the meter window open. Setting
-  `cast_bar` (main window, *Dungeons* page, *Araknir Den (T7)* group; default **on**, user request);
+  `cast_bar` (main window, *Dungeons* page, *DPS meter* group; default **on**, user request);
   position `cast_bar_origin` (default: top middle of the main display).
   Not seen on screen yet.
   **Threat bar** (user request: "add a small threat bar on the cast
@@ -973,11 +987,28 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   spawned) / the top threat on its aggro list (`Segment::threat`,
   `ThreatStanding`, tested), full while the player is on top. **Green**
   below 60%, then **yellow** at 60% fading to **red** at 100% (on top;
-  `status::threat_rgb`, user request). Only while the player is on that
+  `status::threat_rgb`, user request). Switch: *Show threat in cast
+  bar* (`cast_bar_threat`, default on), under *Show cast bar*. Only while the player is on that
   enemy's `threat_state` list (the meter's lookup per enemy); also in
   the T7 dungeon. **Unverified**: how threat builds up (damage, decay,
   reset on death) and whether the enemy really attacks the top threat
   (target choice is the outside AI service's); no fight seen with it.
+- **Threat alert** (user request: "an optional sound alert for when
+  threat reaches a configurable percent (default to 90)"): a sound
+  (no notification) when the player's threat reaches the set percent
+  of the top threat on the same enemy as the threat bar
+  (`combat::ThreatCue`, tested). Once per crossing; re-armed when it
+  drops 10 points under the line (`THREAT_REARM`, so hovering around
+  it doesn't repeat) or the standing goes (fight over, off the list).
+  Alone on the list (nobody else has threat) never sounds (every solo
+  mob would be 100%). **Only for enemies over 1,000 max health**
+  (`THREAT_ALERT_MIN_HEALTH`, user request; unknown max health doesn't
+  sound). Dungeon rooms only, like the bar; works without
+  the meter or cast bar open. Settings: main window *Dungeons* page,
+  *DPS meter* group, "Threat alert at − 90% + of the top threat"
+  (5% steps, 10–100%; `threat_alert_percent`) and *Sound*
+  (`sounds.threat`, default off); muted per character like the others.
+  Sound: a quick high-low warble, twice.
 - **When**: setting `dps_meter` (main window *DPS meter*, default
   **off**, user request; the note under the checkbox is the user's own
   wording). Opens by itself when the character enters a **dungeon room**
@@ -1212,7 +1243,9 @@ found**, the **T7 boss turning defenseless** (user request; see T7
 boss weakness), and **5%+ of the T7 dungeon's players in its boss
 room** (user request; with its notification; the player count is a
 setting), and a **big group doing a tracked dungeon** (user request;
-with its notification, see Dungeon runs). The **escaped fish** sound (four quick
+with its notification, see Dungeon runs), and **threat reaching the
+set percent** of the top threat (user request; see DPS meter, Threat
+alert). The **escaped fish** sound (four quick
 rising notes) has no checkbox here: it plays with its notification,
 which is switched per rarity (see Notifications). Likewise the **drop**
 sound (a bright sparkle: two quick high notes, then higher) and the
@@ -1236,6 +1269,7 @@ octave = dungeon respawned, a soft high double ping = on the prospecting
 spot, two quick high notes and a higher one = T7 boss defenseless,
 a low call up a fifth, twice = T7 boss room filling,
 a rally call (three notes up, then again a step higher) = dungeon run,
+a quick high-low warble, twice = threat alert,
 a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
@@ -1957,9 +1991,13 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   (default off), `minimap_center` / `minimap_radius` (the game minimap's
   place; absent = estimated), `minimap_scale` (px per tile, calibrated),
   `dps_meter` (DPS meter in dungeons, default off), `dps_claim_only`
-  (meter lists claim mates only, default off), `cast_bar` (boss cast
-  bar window, default on) / `cast_bar_origin`, `boss_room_players`
-  (T7 boss room alert: other players in it, default 8), per character
+  (meter lists claim mates only, default off), `dps_show_threat` (meter
+  shows threat instead of damage, default off), `cast_bar` (boss cast
+  bar window, default on) / `cast_bar_origin`, `cast_bar_threat` (its
+  threat bar, default on), `boss_room_players`
+  (T7 boss room alert: other players in it, default 8),
+  `threat_alert_percent` (threat alert, % of the top threat, default
+  90) and `sounds.threat` (its sound, default off), per character
   `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /

@@ -14,7 +14,7 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 
-use crate::core::combat::{Cast, MeterRow, Segment};
+use crate::core::combat::{Cast, MeterRow, Segment, ThreatRow};
 use crate::core::dungeon_run::{BossWeakness, DungeonPresence, ExitGathering, RoomMobs, WeaknessPhase};
 use crate::core::types::{group_thousands, now};
 use crate::ui::{AppState, Theme};
@@ -253,6 +253,7 @@ impl Render for DpsWindow {
             .window_control_area(WindowControlArea::Drag)
             .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(segment.map(|s| div().flex_none().text_color(theme.secondary).child(clock(s.duration(now)))))
+            .child(threat_toggle(&self.state, state.settings.dps_show_threat, theme))
             .child(claim_toggle(&self.state, state.settings.dps_claim_only, theme))
             .child(close);
 
@@ -286,7 +287,7 @@ impl Render for DpsWindow {
                     window.request_animation_frame();
                 }
                 let claim = state.settings.dps_claim_only.then_some(&m.claim_mates);
-                body.extend(fight(s, &self.user_id, claim, now, theme))
+                body.extend(fight(s, &self.user_id, claim, state.settings.dps_show_threat, now, theme))
             }
         }
 
@@ -297,12 +298,29 @@ impl Render for DpsWindow {
 
 /// Health bar, the players (top 15 visible, scrolls; own row pinned when
 /// further down) and the group's DPS.
-/// "All" / "Claim" in the header (user request: show only people in the
-/// character's claims). Saved.
-fn claim_toggle(state: &Entity<AppState>, on: bool, theme: Theme) -> impl IntoElement {
+/// "DPS" / "Threat" in the header (user request: show threat instead).
+/// Saved.
+fn threat_toggle(state: &Entity<AppState>, on: bool, theme: Theme) -> impl IntoElement {
     let st = state.clone();
+    header_pill("show-threat", if on { "Threat" } else { "DPS" }, on, theme)
+        .tooltip(crate::floating::tooltip(
+            if on { "Showing threat on the enemy; click for damage" } else { "Showing damage; click for threat on the enemy" },
+            theme,
+        ))
+        .on_click(move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                s.settings.dps_show_threat = !on;
+                s.settings.save();
+                cx.notify();
+            })
+        })
+}
+
+/// A small clickable label in the meter's header (DPS / Threat, All /
+/// Claim).
+fn header_pill(id: &'static str, label: &'static str, on: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
     div()
-        .id("claim-only")
+        .id(id)
         .flex_none()
         .px_1()
         .rounded_sm()
@@ -312,12 +330,19 @@ fn claim_toggle(state: &Entity<AppState>, on: bool, theme: Theme) -> impl IntoEl
         .text_color(if on { theme.text } else { theme.secondary })
         .cursor_pointer()
         .hover(move |s| s.bg(theme.hover))
-        .child(if on { "Claim" } else { "All" })
+        .child(label)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// "All" / "Claim" in the header (user request: show only people in the
+/// character's claims). Saved.
+fn claim_toggle(state: &Entity<AppState>, on: bool, theme: Theme) -> impl IntoElement {
+    let st = state.clone();
+    header_pill("claim-only", if on { "Claim" } else { "All" }, on, theme)
         .tooltip(crate::floating::tooltip(
             if on { "Showing players in your claims; click for everyone" } else { "Showing everyone; click for players in your claims only" },
             theme,
         ))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx| {
             st.update(cx, |s, cx| {
                 s.settings.dps_claim_only = !on;
@@ -333,6 +358,7 @@ fn fight(
     s: &Segment,
     user: &str,
     claim: Option<&std::collections::HashSet<String>>,
+    show_threat: bool,
     now: f64,
     theme: Theme,
 ) -> Vec<gpui::AnyElement> {
@@ -370,6 +396,10 @@ fn fight(
                 .child("Joined mid-fight: counting from when the meter saw it")
                 .into_any_element(),
         );
+    }
+    if show_threat {
+        out.extend(threat_list(s, user, claim, theme));
+        return out;
     }
     let all = s.rows(user, now);
     let everyone = all.len();
@@ -433,6 +463,67 @@ fn fight(
             .text_size(px(11.0))
             .text_color(theme.secondary)
             .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(left))
+            .child(div().flex_none().child(right))
+            .into_any_element(),
+    );
+    out
+}
+
+/// The threat view (user request): the main enemy's aggro list, most
+/// threat first; bar = share of the top threat, the character's own row
+/// in the threat bar colors (green, yellow from 60% to red on top).
+/// Same 15 rows / scroll / pinned own row as the damage list.
+fn threat_list(
+    s: &Segment,
+    user: &str,
+    claim: Option<&std::collections::HashSet<String>>,
+    theme: Theme,
+) -> Vec<gpui::AnyElement> {
+    let mut out = Vec::new();
+    let all = s.threat_rows(user);
+    let everyone = all.len();
+    let mut rows: Vec<ThreatRow> = all.into_iter().filter(|r| claim.is_none_or(|c| r.is_self || c.contains(&r.player))).collect();
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.rank = i + 1;
+    }
+    if rows.is_empty() {
+        let text = if claim.is_some() && everyone > 0 { "No one from your claims is on its threat list" } else { "No threat yet" };
+        out.push(div().text_color(theme.secondary).child(text).into_any_element());
+        return out;
+    }
+    let row = |r: &ThreatRow| {
+        let name = r.name.clone().unwrap_or_else(|| unnamed(&r.player));
+        let share = format!("{:.0}%", r.share * 100.0);
+        let threat = group_thousands(r.threat.round() as i64);
+        let color = rgb(if r.is_self { crate::core::status::threat_rgb(r.share) } else { OTHERS_RGB });
+        div()
+            .id(gpui::SharedString::from(format!("threat-{}", r.player)))
+            .tooltip(crate::floating::tooltip(format!("{threat} threat · {share} of the top"), theme))
+            .child(bar_row(r.share, color, format!("{}. {name}", r.rank), format!("{threat}  {share}"), theme))
+    };
+    out.push(
+        div()
+            .id("threat-rows")
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .max_h(px(ROWS_SHOWN as f32 * (ROW_HEIGHT + 1.0)))
+            .overflow_y_scroll()
+            .children(rows.iter().map(row))
+            .into_any_element(),
+    );
+    if let Some(own) = rows.iter().find(|r| r.is_self && r.rank > ROWS_SHOWN) {
+        out.push(div().h(px(1.0)).bg(theme.border).into_any_element());
+        out.push(row(own).into_any_element());
+    }
+    let right = if claim.is_some() { format!("{} of {everyone}", rows.len()) } else { format!("{} players", rows.len()) };
+    out.push(
+        div()
+            .flex()
+            .gap_2()
+            .text_size(px(11.0))
+            .text_color(theme.secondary)
+            .child(div().min_w_0().flex_1().child("Threat"))
             .child(div().flex_none().child(right))
             .into_any_element(),
     );
