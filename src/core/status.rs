@@ -40,6 +40,19 @@ pub fn stamina_rgb(fraction: f64) -> u32 {
     STOPS[STOPS.len() - 1].1
 }
 
+/// Threat bar color for the player's threat / the top threat (user
+/// request): green below 60%, then yellow at 60% fading to red at 100%
+/// (the player has the most threat).
+pub fn threat_rgb(fraction: f64) -> u32 {
+    const YELLOW_FROM: f64 = 0.6;
+    let f = fraction.clamp(0.0, 1.0);
+    if f < YELLOW_FROM {
+        HealthStatus::Healthy.rgb()
+    } else {
+        blend(0xffcc00, HealthStatus::Alert.rgb(), (f - YELLOW_FROM) / (1.0 - YELLOW_FROM))
+    }
+}
+
 /// Food bar color (user request): orange under 5 minutes left, else green.
 /// No food at all is red (the caller shows a full red bar, so it's visible).
 pub fn food_rgb(time_left: f64) -> u32 {
@@ -152,6 +165,14 @@ impl StatusMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threat_colors() {
+        assert_eq!(threat_rgb(0.0), HealthStatus::Healthy.rgb());
+        assert_eq!(threat_rgb(0.59), HealthStatus::Healthy.rgb());
+        assert_eq!(threat_rgb(0.6), 0xffcc00);
+        assert_eq!(threat_rgb(1.0), HealthStatus::Alert.rgb());
+    }
 
     #[test]
     fn compact_icons() {

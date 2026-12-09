@@ -829,7 +829,8 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
 - **Pulled by / first hit** (user request: "I want to know who aggroed
   it"): `threat_state` = [entity_id, owner_entity_id (the enemy),
   target_entity_id (the player), threat] is the enemy's aggro list (rows
-  owned by players, target = enemy, threat 0, also exist; not used). Row
+  owned by players, target = enemy, threat 0, also exist; not used; the
+  threat values feed the cast bar's threat bar). Row
   ids of `threat_state` and `contribution_state` **only go up** (checked
   live: 245 and 88 new rows, none out of order), so the enemy's lowest
   threat row = who it aggroed on first, its lowest contribution row = who
@@ -966,6 +967,17 @@ Starseeker Armory (T3) boss, whose loot is weighted by contribution).
   `cast_bar` (main window, *Dungeons* page, *Araknir Den (T7)* group; default **on**, user request);
   position `cast_bar_origin` (default: top middle of the main display).
   Not seen on screen yet.
+  **Threat bar** (user request: "add a small threat bar on the cast
+  bar"): a 3px strip along the bar's bottom edge, the player's threat on
+  the shown group's main live enemy (biggest max health, then first
+  spawned) / the top threat on its aggro list (`Segment::threat`,
+  `ThreatStanding`, tested), full while the player is on top. **Green**
+  below 60%, then **yellow** at 60% fading to **red** at 100% (on top;
+  `status::threat_rgb`, user request). Only while the player is on that
+  enemy's `threat_state` list (the meter's lookup per enemy); also in
+  the T7 dungeon. **Unverified**: how threat builds up (damage, decay,
+  reset on death) and whether the enemy really attacks the top threat
+  (target choice is the outside AI service's); no fight seen with it.
 - **When**: setting `dps_meter` (main window *DPS meter*, default
   **off**, user request; the note under the checkbox is the user's own
   wording). Opens by itself when the character enters a **dungeon room**

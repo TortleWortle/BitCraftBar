@@ -120,6 +120,8 @@ struct Enemy {
     health: Option<f64>,
     alive: bool,
     players: HashMap<String, Sample>,
+    /// Its aggro list now (player → threat); emptied when it dies.
+    threat: HashMap<String, f64>,
 }
 
 impl Enemy {
@@ -151,6 +153,26 @@ pub struct Segment {
     fighting_since: Option<f64>,
     /// Windups of its live enemies, soonest first.
     casts: Vec<Cast>,
+}
+
+/// The player's place on an enemy's aggro list (cast bar's threat bar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreatStanding {
+    /// The player's threat.
+    pub mine: f64,
+    /// The highest threat on the list, and whose (the player's own when
+    /// they're on top; ties go to the player).
+    pub top: f64,
+    pub top_player: String,
+    /// Highest threat of anyone else (0 when alone on the list).
+    pub next: f64,
+}
+
+impl ThreatStanding {
+    /// The player's threat / the top threat (0–1); 1 while on top.
+    pub fn fraction(&self) -> f64 {
+        if self.top > 0.0 { (self.mine / self.top).clamp(0.0, 1.0) } else { 1.0 }
+    }
 }
 
 /// One meter row.
@@ -201,6 +223,7 @@ impl Segment {
         let mut fresh_start = false;
         for e in self.enemies.values_mut() {
             e.alive = false;
+            e.threat.clear();
         }
         for f in fights {
             self.name = f.name.clone().or(self.name.take());
@@ -217,7 +240,7 @@ impl Segment {
                     .map(|c| (c.player.clone(), Sample { baseline: if late { c.value } else { 0.0 }, value: c.value }))
                     .collect();
                 self.last_hit_at = now;
-                Enemy { puller: None, first_hit: None, max_health: None, health: None, alive: true, players }
+                Enemy { puller: None, first_hit: None, max_health: None, health: None, alive: true, players, threat: HashMap::new() }
             });
             enemy.alive = true;
             enemy.max_health = f.max_health.or(enemy.max_health);
@@ -228,6 +251,7 @@ impl Segment {
                 }
             };
             for t in &f.threat {
+                enemy.threat.insert(t.player.clone(), t.threat);
                 lowest(&mut enemy.puller, t.row, &t.player);
                 if let Some(name) = &t.name {
                     self.names.insert(t.player.clone(), name.clone());
@@ -267,6 +291,32 @@ impl Segment {
         let first = self.enemies.iter().min_by_key(|(id, _)| id.parse::<i64>().unwrap_or(i64::MAX)).map(|(_, e)| e);
         let Some(e) = first else { return (None, None) };
         (e.puller.as_ref().map(|p| p.1.clone()), e.first_hit.as_ref().map(|p| p.1.clone()))
+    }
+
+    /// The player's threat on the group's main live enemy (the biggest,
+    /// then the first spawned: the boss over its adds), when they're on
+    /// its aggro list.
+    pub fn threat(&self, user: &str) -> Option<ThreatStanding> {
+        let (_, enemy) = self
+            .enemies
+            .iter()
+            .filter(|(_, e)| e.alive && e.threat.contains_key(user))
+            .max_by(|(a_id, a), (b_id, b)| {
+                let id = |s: &str| s.parse::<i64>().unwrap_or(i64::MAX);
+                a.max_health.unwrap_or(0.0).total_cmp(&b.max_health.unwrap_or(0.0)).then(id(b_id).cmp(&id(a_id)))
+            })?;
+        let mine = enemy.threat[user];
+        let (next_player, next) = enemy
+            .threat
+            .iter()
+            .filter(|(p, _)| p.as_str() != user)
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+            .map_or((None, 0.0), |(p, t)| (Some(p.clone()), *t));
+        let (top_player, top) = match next_player {
+            Some(p) if next > mine => (p, next),
+            _ => (user.to_string(), mine),
+        };
+        Some(ThreatStanding { mine, top, top_player, next })
     }
 
     pub fn name_of(&self, player: &str) -> Option<&str> {
@@ -519,6 +569,32 @@ mod tests {
         boss.threat.retain(|t| t.player != "a");
         meter.update("me", &[boss], Some(380), 1.0);
         assert_eq!(meter.segment().unwrap().pull().0.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn threat_standing_on_the_main_enemy() {
+        let mut meter = DpsMeter::default();
+        let threat = |row: i64, player: &str, t: f64| Threat { row, player: player.into(), name: None, threat: t };
+        let mut boss = fight("2", 61, 2500.0, &[("me", 5.0)]);
+        boss.threat = vec![threat(1, "tank", 800.0), threat(2, "me", 600.0)];
+        let mut add = fight("1", 61, 100.0, &[("me", 5.0)]);
+        add.threat = vec![threat(3, "me", 50.0)];
+        meter.update("me", &[boss.clone(), add], Some(380), 0.0);
+        let t = meter.segment().unwrap().threat("me").unwrap();
+        // The boss (bigger), not the add the player tops.
+        assert_eq!((t.mine, t.top, t.next, t.top_player.as_str()), (600.0, 800.0, 800.0, "tank"));
+        assert!(t.top_player != "me" && (t.fraction() - 0.75).abs() < 1e-9);
+        // The player overtakes: on top, next = the tank.
+        boss.threat = vec![threat(1, "tank", 800.0), threat(2, "me", 900.0)];
+        meter.update("me", &[boss.clone()], Some(380), 1.0);
+        let t = meter.segment().unwrap().threat("me").unwrap();
+        assert!(t.top_player == "me" && t.fraction() == 1.0 && t.next == 800.0);
+        // Not on the list, or the enemy dead: nothing.
+        boss.threat = vec![threat(1, "tank", 800.0)];
+        meter.update("me", &[boss], Some(380), 2.0);
+        assert_eq!(meter.segment().unwrap().threat("me"), None);
+        meter.update("me", &[], Some(380), 3.0);
+        assert_eq!(meter.segment().unwrap().threat("me"), None);
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //! `cast_bar` (main window, under DPS meter; default on); open while a
 //! tracked character is in a dungeon room (`sync`, every second), for the
 //! first such character. Movable; position saved (`cast_bar_origin`).
+//! A thin threat bar along the bottom (user request): the player's threat
+//! on the shown enemy against the top threat (`Segment::threat`).
 
 
 use gpui::{
@@ -21,7 +23,8 @@ use crate::ui::{AppState, Theme};
 
 const WIDTH: f32 = 280.0;
 const HEIGHT: f32 = 22.0;
-
+/// The threat bar along the bottom edge.
+const THREAT_HEIGHT: f32 = 3.0;
 pub type Handle = WindowHandle<CastWindow>;
 
 /// The character whose fight the bar shows: the first one in a dungeon
@@ -110,6 +113,7 @@ impl Render for CastWindow {
         };
         let mut fill = rgb(color);
         fill.a = 0.75;
+        let threat = user.as_deref().and_then(|u| segment?.threat(u)).map(|t| t.fraction());
         div()
             .size_full()
             .relative()
@@ -124,6 +128,17 @@ impl Render for CastWindow {
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
             .child(div().absolute().top_0().left_0().h_full().bg(fill).w(gpui::relative(fraction.clamp(0.0, 1.0) as f32)))
+            .when_some(threat, |d, fraction| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .h(px(THREAT_HEIGHT))
+                        .bg(rgb(crate::core::status::threat_rgb(fraction)))
+                        .w(gpui::relative(fraction.max(0.02) as f32)),
+                )
+            })
             .child(
                 div()
                     .absolute()
