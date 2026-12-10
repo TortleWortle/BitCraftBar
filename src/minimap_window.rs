@@ -77,7 +77,7 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
         let unlocked = state.read(cx).minimap_unlocked;
         let st = state.clone();
         let id = user_id.clone();
-        if let Some(handle) = crate::overlay::open(frame(center, radius), "minimap overlay", cx, move |window, cx| {
+        if let Some(handle) = crate::overlay::open(frame(center, radius), "minimap overlay", crate::overlay::Shown::WithGame, cx, move |window, cx| {
             crate::platform::set_click_through(window, !unlocked);
             cx.new(|cx| MinimapWindow::new(st, id, window, cx))
         }) {

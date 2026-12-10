@@ -157,6 +157,7 @@ fn spawn_loops(
     .detach();
 
     watch_minimap_clicks(state.clone(), cx);
+    watch_game_focus(state.clone(), cx);
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Ok(anchor) = click_rx.recv().await {
@@ -225,6 +226,29 @@ const INITIAL_HEIGHT: f32 = 420.0;
 /// go to an app that's already active), so poll the mouse buttons while
 /// it's open and close it on a press outside it. A press on the tray icon
 /// closes it here too; the click that follows is then ignored (400ms).
+/// Overlays only while the game is in front (user request; setting
+/// `overlays_with_game`): poll which app is in front and hide / show the
+/// game-only overlays (`overlay::set_hidden`). The game or this app
+/// counts; can't tell (Linux, Windows mid-switch) keeps the last state.
+fn watch_game_focus(state: Entity<AppState>, cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut focused = true;
+        loop {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            if let Some(now) = platform::game_or_self_focused() {
+                focused = now;
+            }
+            let Ok(()) = cx.update(|cx| {
+                let hide = state.read(cx).settings.overlays_with_game && !focused;
+                overlay::set_hidden(&state, hide, cx);
+            }) else {
+                break;
+            };
+        }
+    })
+    .detach();
+}
+
 /// Minimap calibration: watch mouse presses anywhere on screen (the
 /// overlay is click-through, the click goes to the game) while a marker
 /// is waiting to be clicked; idle otherwise.

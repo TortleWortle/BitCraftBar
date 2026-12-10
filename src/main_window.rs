@@ -674,13 +674,30 @@ impl MainWindow {
     }
 
     fn general_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
-        vec![
+        let mut page = vec![
             page_title("General").into_any_element(),
             self.sounds(&state.settings.sounds, theme)
                 .into_any_element(),
             separator(theme).into_any_element(),
             self.trackers(&state.settings, theme).into_any_element(),
-        ]
+        ];
+        // Linux can't tell which app is in front.
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            page.push(separator(theme).into_any_element());
+            page.push(
+                group("Overlays")
+                    .child(self.toggle_with_note(
+                        "overlays-with-game",
+                        "Only show overlays while BitCraft is focused",
+                        "Prospecting, minimap, slayer, DPS meter and cast bar. This window counts as focused; the floating windows always show.",
+                        state.settings.overlays_with_game,
+                        theme,
+                        |s, v| s.overlays_with_game = v,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        page
     }
 
     // ---- Accounts ----

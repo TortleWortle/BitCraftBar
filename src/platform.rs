@@ -130,6 +130,110 @@ pub fn make_overlay(window: &Window) {
 #[cfg(not(target_os = "windows"))]
 pub fn make_overlay(_window: &Window) {}
 
+/// The game's bundle id (Steam's `BitCraft.app`, a native macOS build).
+#[cfg(target_os = "macos")]
+const GAME_BUNDLE_ID: &str = "com.ClockworkLabs.BitCraft";
+
+/// The game's executable on Windows, without `.exe`. Unverified: the
+/// macOS build's executable is `BitCraft`.
+#[cfg(target_os = "windows")]
+const GAME_EXE: &str = "BitCraft";
+
+/// Whether the app in front is the game or this app (the main window
+/// counts, user request: placing overlays and calibrating need them
+/// shown). The overlays never take focus, so clicking them keeps the
+/// game in front. None = can't tell (Linux; Windows mid-switch, when
+/// there's no foreground window for a moment).
+#[cfg(target_os = "macos")]
+pub fn game_or_self_focused() -> Option<bool> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWorkspace};
+    let mtm = MainThreadMarker::new()?;
+    if NSApplication::sharedApplication(mtm).isActive() {
+        return Some(true);
+    }
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(front.bundleIdentifier().is_some_and(|id| id.to_string() == GAME_BUNDLE_ID))
+}
+
+#[cfg(target_os = "windows")]
+pub fn game_or_self_focused() -> Option<bool> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: plain Win32 queries; the process handle is closed below.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        if pid == std::process::id() {
+            return Some(true);
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Some(false);
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return Some(false);
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        Some(stem.eq_ignore_ascii_case(GAME_EXE))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn game_or_self_focused() -> Option<bool> {
+    None
+}
+
+/// Hide / show a window without closing it (keeps its view, size and
+/// position). macOS: `orderOut` / `orderFrontRegardless` (the app usually
+/// isn't active, and plain `orderFront` may not show it then). Windows:
+/// `SW_HIDE` / `SW_SHOWNOACTIVATE` (stays topmost, doesn't take focus).
+/// Deferred like `set_window_frame`: the native call triggers GPUI
+/// callbacks (occlusion) that mustn't run inside a window update.
+#[cfg(target_os = "macos")]
+pub fn set_window_visible(window: &Window, visible: bool, cx: &App) {
+    let Some(ns_window) = ns_window(window) else { return };
+    cx.foreground_executor()
+        .spawn(async move {
+            if visible {
+                ns_window.orderFrontRegardless();
+            } else {
+                ns_window.orderOut(None);
+            }
+        })
+        .detach();
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_window_visible(window: &Window, visible: bool, cx: &App) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow};
+    let Some(hwnd) = hwnd(window) else { return };
+    cx.foreground_executor()
+        .spawn(async move {
+            // SAFETY: hwnd belongs to a live GPUI window on this thread.
+            unsafe { ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+        })
+        .detach();
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn set_window_visible(_window: &Window, _visible: bool, _cx: &App) {}
+
 /// Let mouse clicks pass through a window to whatever is under it (the
 /// minimap overlay over the game), or catch them again (to drag it).
 /// macOS: `ignoresMouseEvents` (+ no shadow: the window is transparent).

@@ -192,6 +192,19 @@ impl AppState {
         self.characters.iter().find(|m| m.user_id == user_id)
     }
 
+    /// The open overlays that hide while the game isn't in front
+    /// (`overlay::Shown::WithGame`): all but the floating windows.
+    pub fn game_overlays(&self) -> Vec<gpui::AnyWindowHandle> {
+        use gpui::AnyWindowHandle;
+        let mut windows: Vec<AnyWindowHandle> = Vec::new();
+        windows.extend(self.prospect_windows.values().map(|&h| AnyWindowHandle::from(h)));
+        windows.extend(self.dps_windows.values().map(|&h| AnyWindowHandle::from(h)));
+        windows.extend(self.cast_window.map(AnyWindowHandle::from));
+        windows.extend(self.minimap_window.as_ref().map(|&(_, h)| AnyWindowHandle::from(h)));
+        windows.extend(self.slayer_window.map(AnyWindowHandle::from));
+        windows
+    }
+
     /// The character the slayer window follows (one window, one set of
     /// lookups): the first that's online (unknown counts as online), else
     /// the first.

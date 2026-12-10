@@ -113,6 +113,11 @@ pub struct Settings {
     /// threat (user request, default 90; its sound is `sounds.threat`).
     #[serde(default = "default_threat_alert_percent")]
     pub threat_alert_percent: u32,
+    /// Show the prospecting, minimap, slayer, DPS meter and cast bar
+    /// windows only while the game (or this app) is in front (user
+    /// request; default on). The floating windows always show.
+    #[serde(default = "default_true")]
+    pub overlays_with_game: bool,
     /// The slayer window (user request; default off): the picked monster
     /// kinds' nearest mob / den, and the same on the minimap overlay.
     #[serde(default)]
@@ -150,6 +155,10 @@ fn default_threat_alert_percent() -> u32 {
 }
 
 fn default_cast_bar() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -407,6 +416,7 @@ impl Default for Settings {
             cast_bar_threat: default_cast_bar(),
             boss_room_players: default_boss_room_players(),
             threat_alert_percent: default_threat_alert_percent(),
+            overlays_with_game: true,
             slayer_window: false,
             slayer_targets: Vec::new(),
             slayer_origin: None,

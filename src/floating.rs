@@ -108,7 +108,7 @@ pub fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
     let st = state.clone();
     let id = user_id.to_string();
     if let Some(handle) =
-        crate::overlay::open(bounds, "floating window", cx, move |window, cx| cx.new(|cx| FloatingWindow::new(st, id, window, cx)))
+        crate::overlay::open(bounds, "floating window", crate::overlay::Shown::Always, cx, move |window, cx| cx.new(|cx| FloatingWindow::new(st, id, window, cx)))
     {
         state.update(cx, |s, _| {
             s.floating.insert(user_id.to_string(), handle);

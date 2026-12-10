@@ -2,7 +2,8 @@
 //! bar, minimap overlay) share: how they're opened (on top, never taking
 //! focus), where they first appear, remembering where the user moved them,
 //! opening / closing one per character, the card they're drawn in, sizing
-//! the window to that card, and the ✕ button.
+//! the window to that card, and the ✕ button. Also hiding the game-only
+//! ones while another app is in front (`set_hidden`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Div, ElementId, Entity, MouseButton, Pixels, Point, Render, Stateful, Subscription, Task,
+    AnyWindowHandle, App, Bounds, Global, Context, Div, ElementId, Entity, MouseButton, Pixels, Point, Render, Stateful, Subscription, Task,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*,
     px,
 };
@@ -23,14 +24,51 @@ use crate::ui::{AppState, Theme};
 /// sends many updates).
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
+/// Which overlays hide while neither the game nor this app is in front
+/// (user request): all but the floating windows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The floating windows: always visible.
+    Always,
+    /// Prospecting, minimap, slayer, DPS meter, cast bar.
+    WithGame,
+}
+
+/// Whether the `WithGame` overlays are hidden right now (set by the
+/// focus watcher, `set_hidden`).
+#[derive(Default)]
+struct OverlaysHidden(bool);
+
+impl Global for OverlaysHidden {}
+
+fn hidden(cx: &App) -> bool {
+    cx.try_global::<OverlaysHidden>().is_some_and(|h| h.0)
+}
+
+/// Hide / show every open `WithGame` overlay (`AppState::game_overlays`);
+/// ones opened while hidden open hidden (`open`). Nothing when it's
+/// already so.
+pub fn set_hidden(state: &Entity<AppState>, hide: bool, cx: &mut App) {
+    if hidden(cx) == hide {
+        return;
+    }
+    cx.set_global(OverlaysHidden(hide));
+    let windows: Vec<AnyWindowHandle> = state.read(cx).game_overlays();
+    for handle in windows {
+        let _ = handle.update(cx, |_, window, cx| crate::platform::set_window_visible(window, !hide, cx));
+    }
+}
+
 /// Open an overlay window at `bounds`: no title bar, never takes focus
 /// from the game, on top of it. macOS: a non-activating panel at popup
 /// level, on all Spaces and next to fullscreen apps (`PopUp`; `Floating`
 /// is normal level there). Windows: made topmost and no-activate
-/// (`platform::make_overlay`). `what` names it in the error log.
+/// (`platform::make_overlay`). `what` names it in the error log. A
+/// `WithGame` overlay opens hidden while the game isn't in front.
 pub fn open<V: Render>(
     bounds: Bounds<Pixels>,
     what: &str,
+    shown: Shown,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Option<WindowHandle<V>> {
@@ -38,7 +76,7 @@ pub fn open<V: Render>(
         window_bounds: Some(WindowBounds::Windowed(crate::platform::open_bounds(bounds))),
         titlebar: None,
         focus: false,
-        show: true,
+        show: shown == Shown::Always || !hidden(cx),
         kind: WindowKind::PopUp,
         is_movable: true,
         is_resizable: false,

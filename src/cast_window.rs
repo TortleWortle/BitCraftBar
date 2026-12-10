@@ -60,7 +60,7 @@ fn open_window(state: &Entity<AppState>, cx: &mut App) {
     );
     let bounds = Bounds { origin, size: size(px(WIDTH), px(HEIGHT)) };
     let st = state.clone();
-    if let Some(handle) = crate::overlay::open(bounds, "cast bar", cx, move |window, cx| cx.new(|cx| CastWindow::new(st, window, cx))) {
+    if let Some(handle) = crate::overlay::open(bounds, "cast bar", crate::overlay::Shown::WithGame, cx, move |window, cx| cx.new(|cx| CastWindow::new(st, window, cx))) {
         state.update(cx, |s, _| s.cast_window = Some(handle));
     }
 }

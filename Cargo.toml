@@ -49,12 +49,13 @@ tray-icon = { version = "0.26", default-features = false }
 # macOS: native window/screen bits GPUI lacks (platform.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSGeometry", "NSString", "objc2-core-foundation"] }
 
-# Windows: DPI for converting tray coordinates to logical pixels.
+# Windows: DPI for converting tray coordinates to logical pixels; the
+# foreground process (overlays only while the game is focused).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # GPUI is big; skip debug info and incremental caches to keep `target/` small.
 [profile.dev]

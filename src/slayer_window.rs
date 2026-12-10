@@ -49,7 +49,7 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     let bounds = Bounds { origin, size: size(px(WIDTH), px(200.0)) };
     let st = state.clone();
     if let Some(handle) =
-        crate::overlay::open(bounds, "slayer window", cx, move |window, cx| cx.new(|cx| SlayerWindow::new(st, window, cx)))
+        crate::overlay::open(bounds, "slayer window", crate::overlay::Shown::WithGame, cx, move |window, cx| cx.new(|cx| SlayerWindow::new(st, window, cx)))
     {
         state.update(cx, |s, _| s.slayer_window = Some(handle));
     }

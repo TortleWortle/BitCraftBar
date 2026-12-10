@@ -231,7 +231,9 @@ character search.
   hidden); the speaker in its top-right corner turns its notifications
   on / off (see Placeables, Settings). The design left out Sifters and
   Surveyors; the **Other** card switches them together with Other
-  (they're other placeables too). Hover = what's in it.
+  (they're other placeables too). Hover = what's in it. **Overlays**
+  (macOS / Windows only): *Only show overlays while BitCraft is
+  focused* (see Overlay windows in Key design decisions).
 - **Accounts**: "Accounts" + *Add character* (search) and the
   **character cards**, one per row (see below).
 - **Prospecting**: *Display*: Enabled (the prospecting window), map
@@ -1629,7 +1631,24 @@ Events for a character that's no longer tracked are dropped.
   `sync_per_character` (open / close one per character from a `wanted`
   rule; removed characters close), `card`, `sized_to_card` + `Fit`
   (resize to the card; the size last asked for is kept per window view)
-  and `close_button`. Each window keeps only what's its own (default
+  and `close_button`. **Only while the game is in front** (user
+  request; setting `overlays_with_game`, default on): the prospecting,
+  minimap, slayer, DPS meter and cast bar windows (`overlay::Shown::WithGame`)
+  hide while another app is in front; the floating windows
+  (`Shown::Always`) always show (user's choice). This app counts as in
+  front (user request: the main window's settings, placing overlays and
+  calibrating need them). `main::watch_game_focus` polls every 200 ms
+  (`platform::game_or_self_focused`: macOS the frontmost app's bundle id
+  `com.ClockworkLabs.BitCraft`, the Steam build; Windows the foreground
+  window's process, `BitCraft.exe`, **unverified name**; Linux can't
+  tell, so nothing hides and the setting isn't shown) and
+  `overlay::set_hidden` hides / shows them natively
+  (`platform::set_window_visible`: `orderOut` / `orderFrontRegardless`,
+  `SW_HIDE` / `SW_SHOWNOACTIVATE`, deferred like `set_window_frame`),
+  so they keep their view, size and position; one opened while hidden
+  opens with `show: false`. The overlays never take focus, so clicking
+  them keeps the game in front. Not seen on Windows yet.
+  Each window keeps only what's its own (default
   spot, content, what ✕ does). They were five copies of the same
   ~60 lines; a fix in one (e.g. a saved position off screen) had to be
   repeated in each. A new overlay window should use these.
@@ -2183,7 +2202,8 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   (default off), `slayer_targets` (`[{enemy_type, mobs, dens}]`),
   `slayer_origin`, `slayer_range` (rim arcs' max range, game units,
   default 500, `4294967295` = region), `slayer_text_size` (minimap
-  labels, px, default 9), per character
+  labels, px, default 9), `overlays_with_game` (the game-only overlays
+  hide while another app is in front, default on), per character
   `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /

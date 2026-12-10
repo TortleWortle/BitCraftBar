@@ -73,7 +73,7 @@ fn open(state: &Entity<AppState>, user_id: &str, cx: &mut App) {
     let st = state.clone();
     let id = user_id.to_string();
     if let Some(handle) =
-        crate::overlay::open(bounds, "DPS meter", cx, move |window, cx| cx.new(|cx| DpsWindow::new(st, id, window, cx)))
+        crate::overlay::open(bounds, "DPS meter", crate::overlay::Shown::WithGame, cx, move |window, cx| cx.new(|cx| DpsWindow::new(st, id, window, cx)))
     {
         state.update(cx, |s, _| {
             s.dps_windows.insert(user_id.to_string(), handle);
