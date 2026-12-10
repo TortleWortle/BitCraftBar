@@ -234,15 +234,20 @@ const INITIAL_HEIGHT: f32 = 420.0;
 /// counts; can't tell (Linux, Windows mid-switch) keeps the last state.
 fn watch_game_focus(state: Entity<AppState>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut focused = true;
+        let mut front = None;
         loop {
             cx.background_executor().timer(Duration::from_millis(200)).await;
-            if let Some(now) = platform::game_or_self_focused() {
-                focused = now;
+            if let Some(now) = platform::front_app() {
+                front = Some(now);
             }
             let Ok(()) = cx.update(|cx| {
-                let hide = state.read(cx).settings.overlays_with_game && !focused;
+                // The game-only overlays also show while this app is in
+                // front (user request: settings, placing, calibrating).
+                let hide = state.read(cx).settings.overlays_with_game && front == Some(platform::Front::Other);
                 overlay::set_hidden(&state, hide, cx);
+                // Unknown (Linux) counts as the game in front.
+                let game_away = front.is_some_and(|f| f != platform::Front::Game);
+                state.update(cx, |s, _| s.characters.iter_mut().for_each(|m| m.game_away = game_away));
             }) else {
                 break;
             };

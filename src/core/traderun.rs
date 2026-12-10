@@ -215,6 +215,80 @@ impl ContractCue {
     }
 }
 
+/// Stopped walking: no position change for this long (updates come ~1/s
+/// while walking).
+pub const STOPPED_AFTER: f64 = 3.0;
+/// Same, while the game isn't in front (user request: "can stopped
+/// walking be instant if the game is not focused"): as soon as the next
+/// ~1/s position update is missing. Not lower: updates aren't exactly 1s
+/// apart, and a late one would sound mid-walk.
+pub const STOPPED_AFTER_AWAY: f64 = 1.5;
+/// Stopping this close to the drop-off (small tiles) is delivering, not
+/// news.
+pub const AT_DROPOFF: f64 = 15.0;
+
+/// "Stopped walking" sound (user request: "an optional sound alert when
+/// you stop walking when doing a delivery"): once each time the player
+/// stops while carrying a shipment, after having walked with it; not at
+/// the drop-off. Walking again re-arms it.
+#[derive(Default)]
+pub struct StopCue {
+    walking: bool,
+}
+
+impl StopCue {
+    /// `moved_at`: the last position change (Unix s); `after`: how long
+    /// standing still counts as stopped (`STOPPED_AFTER`, or
+    /// `STOPPED_AFTER_AWAY` while the game isn't in front).
+    pub fn update(&mut self, carrying: bool, moved_at: Option<f64>, at_dropoff: bool, after: f64, now: f64) -> bool {
+        if !carrying {
+            self.walking = false;
+            return false;
+        }
+        if moved_at.is_some_and(|t| now - t < after) {
+            self.walking = true;
+            return false;
+        }
+        std::mem::replace(&mut self.walking, false) && !at_dropoff
+    }
+}
+
+/// "Very close to the drop-off" (small tiles; 10 in the game's units),
+/// and how far away it re-arms.
+pub const NEAR_DROPOFF: f64 = 30.0;
+pub const NEAR_REARM: f64 = 2.0 * NEAR_DROPOFF;
+
+/// "Near the drop-off" sound (user request: "an optional alert when you
+/// are very close to the drop-off"): once when the player comes within
+/// `NEAR_DROPOFF` of it with a shipment; again only after going past
+/// `NEAR_REARM` (or a new shipment). Not at the first sight (app start
+/// next to it).
+#[derive(Default)]
+pub struct NearCue {
+    seen: bool,
+    near: bool,
+}
+
+impl NearCue {
+    /// `distance`: to the nearest drop-off taking the carried shipment
+    /// (small tiles); None: no shipment, or unknown.
+    pub fn update(&mut self, distance: Option<f64>) -> bool {
+        let Some(d) = distance else {
+            *self = NearCue::default();
+            return false;
+        };
+        let first = !std::mem::replace(&mut self.seen, true);
+        if d <= NEAR_DROPOFF && !self.near {
+            self.near = true;
+            return !first;
+        }
+        if d > NEAR_REARM {
+            self.near = false;
+        }
+        false
+    }
+}
+
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -295,6 +369,47 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn near_cue_once_per_approach() {
+        let mut cue = NearCue::default();
+        // App start right next to it: quiet.
+        assert!(!cue.update(Some(10.0)));
+        assert!(!cue.update(Some(5.0)));
+        // Away (past the re-arm distance), back: once.
+        assert!(!cue.update(Some(100.0)));
+        assert!(!cue.update(Some(40.0)));
+        assert!(cue.update(Some(29.0)));
+        assert!(!cue.update(Some(20.0)));
+        // Hovering around the line doesn't repeat.
+        assert!(!cue.update(Some(45.0)));
+        assert!(!cue.update(Some(25.0)));
+        // Delivered (no shipment), next one picked up far away, arriving.
+        assert!(!cue.update(None));
+        assert!(!cue.update(Some(900.0)));
+        assert!(cue.update(Some(30.0)));
+    }
+
+    #[test]
+    fn stop_cue_once_per_stop_with_a_shipment() {
+        let mut cue = StopCue::default();
+        // Standing still since before: nothing (app start, pick-up).
+        assert!(!cue.update(true, Some(0.0), false, STOPPED_AFTER, 100.0));
+        // Walking, then stopped for 3s: once.
+        assert!(!cue.update(true, Some(100.0), false, STOPPED_AFTER, 101.0));
+        assert!(!cue.update(true, Some(101.0), false, STOPPED_AFTER, 103.0));
+        assert!(cue.update(true, Some(101.0), false, STOPPED_AFTER, 104.0));
+        assert!(!cue.update(true, Some(101.0), false, STOPPED_AFTER, 110.0));
+        // Walking again, stopping at the drop-off: quiet.
+        assert!(!cue.update(true, Some(111.0), false, STOPPED_AFTER, 112.0));
+        assert!(!cue.update(true, Some(111.0), true, STOPPED_AFTER, 115.0));
+        // No shipment: never.
+        assert!(!cue.update(false, Some(120.0), false, STOPPED_AFTER, 121.0));
+        assert!(!cue.update(false, Some(120.0), false, STOPPED_AFTER, 130.0));
+        // Game not in front: 1.5s is enough.
+        assert!(!cue.update(true, Some(140.0), false, STOPPED_AFTER_AWAY, 141.0));
+        assert!(cue.update(true, Some(140.0), false, STOPPED_AFTER_AWAY, 141.5));
     }
 
     #[test]

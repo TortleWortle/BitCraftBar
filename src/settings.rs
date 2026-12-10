@@ -265,6 +265,11 @@ pub struct SoundSettings {
     pub dungeon_run: bool,
     /// Threat reached `threat_alert_percent` of the top (user request).
     pub threat: bool,
+    /// Traderun: stopped walking while carrying a shipment, away from the
+    /// drop-off (user request; default off).
+    pub traderun_stopped: bool,
+    /// Traderun: very close to the drop-off (user request; default off).
+    pub traderun_near: bool,
     /// 0–1.
     pub volume: f32,
 }
@@ -283,6 +288,8 @@ impl Default for SoundSettings {
             boss_room: false,
             dungeon_run: false,
             threat: false,
+            traderun_stopped: false,
+            traderun_near: false,
             volume: 0.5,
         }
     }
@@ -305,6 +312,8 @@ impl SoundSettings {
             Sound::BossRoom => self.boss_room,
             Sound::DungeonRun => self.dungeon_run,
             Sound::Threat => self.threat,
+            Sound::TraderunStopped => self.traderun_stopped,
+            Sound::TraderunNear => self.traderun_near,
             Sound::EscapedFish | Sound::DungeonRespawned | Sound::Drop | Sound::LureExpired => true,
         }
     }

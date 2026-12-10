@@ -139,25 +139,32 @@ const GAME_BUNDLE_ID: &str = "com.ClockworkLabs.BitCraft";
 #[cfg(target_os = "windows")]
 const GAME_EXE: &str = "BitCraft";
 
-/// Whether the app in front is the game or this app (the main window
-/// counts, user request: placing overlays and calibrating need them
-/// shown). The overlays never take focus, so clicking them keeps the
-/// game in front. None = can't tell (Linux; Windows mid-switch, when
-/// there's no foreground window for a moment).
+/// Which app is in front: the game, this app, or another one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Front {
+    Game,
+    App,
+    Other,
+}
+
+/// Which app is in front (the overlays never take focus, so clicking them
+/// keeps the game in front). None = can't tell (Linux; Windows
+/// mid-switch, when there's no foreground window for a moment).
 #[cfg(target_os = "macos")]
-pub fn game_or_self_focused() -> Option<bool> {
+pub fn front_app() -> Option<Front> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSWorkspace};
     let mtm = MainThreadMarker::new()?;
     if NSApplication::sharedApplication(mtm).isActive() {
-        return Some(true);
+        return Some(Front::App);
     }
     let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    Some(front.bundleIdentifier().is_some_and(|id| id.to_string() == GAME_BUNDLE_ID))
+    let game = front.bundleIdentifier().is_some_and(|id| id.to_string() == GAME_BUNDLE_ID);
+    Some(if game { Front::Game } else { Front::Other })
 }
 
 #[cfg(target_os = "windows")]
-pub fn game_or_self_focused() -> Option<bool> {
+pub fn front_app() -> Option<Front> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -175,27 +182,27 @@ pub fn game_or_self_focused() -> Option<bool> {
             return None;
         }
         if pid == std::process::id() {
-            return Some(true);
+            return Some(Front::App);
         }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return Some(false);
+            return Some(Front::Other);
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
         CloseHandle(process);
         if ok == 0 {
-            return Some(false);
+            return Some(Front::Other);
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
         let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        Some(stem.eq_ignore_ascii_case(GAME_EXE))
+        Some(if stem.eq_ignore_ascii_case(GAME_EXE) { Front::Game } else { Front::Other })
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn game_or_self_focused() -> Option<bool> {
+pub fn front_app() -> Option<Front> {
     None
 }
 
@@ -237,8 +244,8 @@ pub fn set_window_visible(_window: &Window, _visible: bool, _cx: &App) {}
 /// Let mouse clicks pass through a window to whatever is under it (the
 /// minimap overlay over the game), or catch them again (to drag it).
 /// macOS: `ignoresMouseEvents` (+ no shadow: the window is transparent).
-/// Windows: layered + transparent extended styles (untested). Linux: not
-/// supported (the overlay stays clickable).
+/// Windows: layered + transparent extended styles (untested), + no shadow
+/// ([`no_shadow`]). Linux: not supported (the overlay stays clickable).
 #[cfg(target_os = "macos")]
 pub fn set_click_through(window: &Window, on: bool) {
     let Some(ns_window) = ns_window(window) else { return };
@@ -252,6 +259,7 @@ pub fn set_click_through(window: &Window, on: bool) {
         GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
         WS_EX_TRANSPARENT,
     };
+    no_shadow(window);
     let Some(hwnd) = hwnd(window) else { return };
     let flags = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
     // SAFETY: hwnd belongs to a live GPUI window on this thread.
@@ -267,6 +275,31 @@ pub fn set_click_through(window: &Window, on: bool) {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn set_click_through(_window: &Window, _on: bool) {}
+
+/// Windows 11 gives every top-level window (GPUI's popups too) a DWM
+/// shadow, rounded corners and a thin border; around the minimap overlay
+/// (a transparent window over the game's minimap) that showed as a dark
+/// square (user request: no window shadow). Turning off DWM's non-client
+/// rendering drops the shadow; the corner and border attributes (Windows
+/// 11 only, ignored before) drop the rest.
+#[cfg(target_os = "windows")]
+pub fn no_shadow(window: &Window) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    let Some(hwnd) = hwnd(window) else { return };
+    let set = |attribute: i32, value: u32| {
+        // SAFETY: hwnd belongs to a live GPUI window on this thread; the
+        // value is a 4-byte DWORD as these attributes expect.
+        unsafe {
+            DwmSetWindowAttribute(hwnd, attribute as u32, (&value as *const u32).cast(), size_of::<u32>() as u32);
+        }
+    };
+    set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED as u32);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32);
+    set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+}
 
 /// Start dragging a titlebar-less window from a mouse-down handler.
 /// macOS: `performWindowDragWithEvent` with the mouse-down being handled

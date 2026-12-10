@@ -49,6 +49,12 @@ pub enum Sound {
     /// Threat reached the alert's share of the top threat: a quick
     /// high-low warble, twice.
     Threat,
+    /// Traderun: stopped walking with a shipment, away from the drop-off
+    /// (user request): a soft two-note "hey?" up, twice.
+    TraderunStopped,
+    /// Traderun: very close to the drop-off (user request): a bright bell
+    /// up a fourth, then up the octave.
+    TraderunNear,
 }
 
 impl Sound {
@@ -74,6 +80,8 @@ impl Sound {
                 (587.3, 0.75, 0.16),
                 (784.0, 0.88, 0.6),
             ],
+            Sound::TraderunNear => &[(784.0, 0.0, 0.2), (1046.5, 0.15, 0.25), (1568.0, 0.32, 0.6)],
+            Sound::TraderunStopped => &[(587.3, 0.0, 0.16), (880.0, 0.14, 0.3), (587.3, 0.55, 0.16), (880.0, 0.69, 0.35)],
             Sound::Threat => &[(987.8, 0.0, 0.1), (740.0, 0.1, 0.1), (987.8, 0.2, 0.1), (740.0, 0.3, 0.3)],
             Sound::BossWeakness => &[(1318.5, 0.0, 0.12), (1318.5, 0.13, 0.12), (1760.0, 0.26, 0.45)],
             Sound::ProspectFound => &[

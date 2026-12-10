@@ -242,7 +242,9 @@ character search.
   on the spot, step found. See Prospecting.
 - **Traderun**: open the contract tracker when carrying a shipment,
   point to the drop-off on the minimap overlay, contract ending /
-  expired notifications (all on by default). See Traderunning.
+  expired notifications (all on by default); *Sounds*: very close to
+  the drop-off, stopped walking with a shipment (off by default). See
+  Traderunning.
 - **Dungeons**: *Nearby dungeons*: **range** (Off, 250, 500,
   **1,000** (default), 2,500, 5,000 small hex tiles, or **Global**;
   `dungeons::RANGES`, saved as `dungeon_range`, Global = `u32::MAX`;
@@ -742,6 +744,12 @@ a while, user request, then removed: "I don't think it's needed".)
   updates, checked live), so it can't show the clicked spot; the stop
   can. Saved as `minimap_scale`. Until calibrated the overlay only says
   "Calibrate in the prospecting window" and the row's label is orange.
+- **No window shadow** (user request): macOS `setHasShadow(false)`;
+  Windows 11 gives every top-level window a DWM shadow, rounded corners
+  and a border, which showed as a dark square around the transparent
+  overlay, so `platform::no_shadow` turns off DWM non-client rendering,
+  rounding and the border color (`set_click_through` calls it, at open
+  and on Move / Lock). Not seen on screen yet.
 - macOS / Windows only for the click (Linux has no global mouse query,
   so calibration doesn't work there). Not seen on screen yet.
 - Not seen on screen yet (only built and unit-tested). Turns green
@@ -979,6 +987,24 @@ shipment in the player's inventory, make this optional".
   10 minutes left (`WARN_BEFORE`), "Contract expired" when it runs out,
   once each per contract, while the shipment is carried. A contract
   first seen already inside the 10 minutes doesn't warn. No sound.
+- **Sounds** (user requests, main window *Traderun* page, both off by
+  default, muted per character like the others):
+  **very close to the drop-off** ("an optional alert when you are very
+  close to the drop-off"; `traderun::NearCue`, tested): within 30 small
+  tiles (10 in the game's units, `NEAR_DROPOFF`) of the nearest drop-off
+  taking the carried shipment, once per approach; re-armed past 60
+  tiles or with a new shipment; not at the first sight (app start next
+  to it). **Stopped walking** ("an optional sound alert when you stop
+  walking when doing a delivery"; `traderun::StopCue`, tested): no
+  position change for 3s (`STOPPED_AFTER`) after walking with a
+  shipment, **1.5s while the game isn't in front** (user request: "can
+  stopped walking be instant if the game is not focused";
+  `STOPPED_AFTER_AWAY`: the next ~1/s position update missing; any
+  lower and a late update would sound mid-walk; this app in front
+  counts as not the game; `Model::game_away`, set by
+  `main::watch_game_focus` from `platform::front_app`), once per stop; not within 15 tiles of the drop-off
+  (`AT_DROPOFF`: that's delivering). Sounds: a bright bell up to the
+  octave (near), a soft two-note "hey?" up, twice (stopped).
 
 ## Dungeon runs
 
@@ -1512,6 +1538,8 @@ spot, two quick high notes and a higher one = T7 boss defenseless,
 a low call up a fifth, twice = T7 boss room filling,
 a rally call (three notes up, then again a step higher) = dungeon run,
 a quick high-low warble, twice = threat alert,
+a bright bell up to the octave = near the traderun drop-off,
+a soft two-note "hey?" up, twice = stopped walking with a shipment,
 a major arpeggio up to a bright high note = prospecting step found
 ("more cheerful", user request),
 rising two notes = craft finished, falling twice = out of
@@ -1720,7 +1748,7 @@ Events for a character that's no longer tracked are dropped.
   (`Shown::Always`) always show (user's choice). This app counts as in
   front (user request: the main window's settings, placing overlays and
   calibrating need them). `main::watch_game_focus` polls every 200 ms
-  (`platform::game_or_self_focused`: macOS the frontmost app's bundle id
+  (`platform::front_app`: macOS the frontmost app's bundle id
   `com.ClockworkLabs.BitCraft`, the Steam build; Windows the foreground
   window's process, `BitCraft.exe`, **unverified name**; Linux can't
   tell, so nothing hides and the setting isn't shown) and
@@ -2286,7 +2314,8 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   default 500, `4294967295` = region), `slayer_text_size` (minimap
   labels, px, default 9), `traderun_window` / `traderun_minimap` /
   `traderun_alerts` (contract tracker auto-open, minimap drop-off,
-  contract notifications; default on), `overlays_with_game` (the game-only overlays
+  contract notifications; default on), `sounds.traderun_near` /
+  `sounds.traderun_stopped` (default off), `overlays_with_game` (the game-only overlays
   hide while another app is in front, default on), per character
   `prospect_origin` / `dps_origin` / `traderun_origin` (window positions). An old `prospect_starts` key is
   ignored. The

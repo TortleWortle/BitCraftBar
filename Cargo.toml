@@ -55,7 +55,7 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSGeom
 # Windows: DPI for converting tray coordinates to logical pixels; the
 # foreground process (overlays only while the game is focused).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # GPUI is big; skip debug info and incremental caches to keep `target/` small.
 [profile.dev]

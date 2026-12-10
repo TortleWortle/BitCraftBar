@@ -176,6 +176,11 @@ pub struct Model {
     shipments: Vec<i64>,
     pub dropoffs: Vec<crate::core::traderun::Dropoff>,
     contract_cue: crate::core::traderun::ContractCue,
+    stop_cue: crate::core::traderun::StopCue,
+    near_cue: crate::core::traderun::NearCue,
+    /// Another app (or this one) is in front, not the game (set by
+    /// `main::watch_game_focus`).
+    pub game_away: bool,
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
@@ -245,6 +250,9 @@ impl Model {
             shipments: Vec::new(),
             dropoffs: Vec::new(),
             contract_cue: Default::default(),
+            stop_cue: Default::default(),
+            near_cue: Default::default(),
+            game_away: false,
             claim_mates: Default::default(),
             dungeon: DungeonRun::default(),
             health: None,
@@ -357,6 +365,24 @@ impl Model {
                 Cue::Expired => ("Contract expired", format!("{} shipment: the contract ran out", c.route.from)),
             };
             self.alert(title, body, AlertKind::Traderun, None);
+        }
+        // Optional sounds: very close to the drop-off; stopped walking
+        // with the shipment (not at the drop-off).
+        let carrying = self.traderun();
+        let distance = carrying.zip(self.overworld).and_then(|(c, here)| {
+            c.nearest(&self.dropoffs, here).map(|d| (d.at.0 - here.0).hypot(d.at.1 - here.1))
+        });
+        if self.near_cue.update(distance) {
+            self.sound(Sound::TraderunNear);
+        }
+        let at_dropoff = distance.is_some_and(|d| d <= crate::core::traderun::AT_DROPOFF);
+        let after = if self.game_away {
+            crate::core::traderun::STOPPED_AFTER_AWAY
+        } else {
+            crate::core::traderun::STOPPED_AFTER
+        };
+        if self.stop_cue.update(carrying.is_some(), self.moved_at, at_dropoff, after, self.now) {
+            self.sound(Sound::TraderunStopped);
         }
     }
 

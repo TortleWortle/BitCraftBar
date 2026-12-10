@@ -1082,6 +1082,24 @@ impl MainWindow {
                     |s, v| s.traderun_alerts = v,
                 ))
                 .into_any_element(),
+            separator(theme).into_any_element(),
+            group("Sounds")
+                .child(self.toggle(
+                    "snd-traderun-near",
+                    "Very close to the drop-off",
+                    settings.sounds.traderun_near,
+                    theme,
+                    |s, v| s.sounds.traderun_near = v,
+                ))
+                .child(self.toggle_with_note(
+                    "snd-traderun-stopped",
+                    "When you stop walking with a shipment",
+                    "Not when you stop at the drop-off.",
+                    settings.sounds.traderun_stopped,
+                    theme,
+                    |s, v| s.sounds.traderun_stopped = v,
+                ))
+                .into_any_element(),
         ]
     }
 
