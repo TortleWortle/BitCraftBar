@@ -139,14 +139,19 @@ impl Prospect {
     /// From the current position to the estimate: ("21", "SW") in the
     /// game's coordinate units, ("here", "") when close.
     pub fn distance_and_direction(&self, from: (f64, f64)) -> Option<(String, &'static str)> {
-        let to = self.target?;
-        let (dx, dz) = (to.0 - from.0, to.1 - from.1);
-        let tiles = dx.hypot(dz);
-        if tiles < HERE_WITHIN {
-            return Some(("here".into(), ""));
-        }
-        Some((((tiles / MAP_UNIT).round() as i64).to_string(), compass(dx, dz)))
+        Some(distance_and_direction(from, self.target?))
     }
+}
+
+/// From `from` to `to` (small tiles): ("21", "SW") in the game's
+/// coordinate units, ("here", "") when close. Also the slayer window's.
+pub fn distance_and_direction(from: (f64, f64), to: (f64, f64)) -> (String, &'static str) {
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+    let tiles = dx.hypot(dz);
+    if tiles < HERE_WITHIN {
+        return ("here".into(), "");
+    }
+    (((tiles / MAP_UNIT).round() as i64).to_string(), compass(dx, dz))
 }
 
 /// User request: keep showing the area when the last ping can't be

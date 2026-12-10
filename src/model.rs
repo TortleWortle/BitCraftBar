@@ -164,6 +164,9 @@ pub struct Model {
     pub claim_mates: std::collections::HashSet<String>,
     /// DPS meter: the fight shown and every player's damage in it.
     pub dps: crate::core::combat::DpsMeter,
+    /// Slayer window: the picked monster kinds' dens and live mobs (only
+    /// for the character the window follows).
+    pub slayer: crate::core::slayer::SlayerData,
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
@@ -229,6 +232,7 @@ impl Model {
             overworld: None,
             market: Vec::new(),
             dps: Default::default(),
+            slayer: Default::default(),
             claim_mates: Default::default(),
             dungeon: DungeonRun::default(),
             health: None,
@@ -437,6 +441,7 @@ impl Model {
                     self.sound(Sound::Threat);
                 }
             }
+            NetEvent::Slayer(data) => self.slayer = data,
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();
@@ -652,6 +657,12 @@ impl Model {
     /// Last overworld position (small hex tiles), for dungeon distances.
     pub fn overworld(&self) -> Option<(f64, f64)> {
         self.overworld
+    }
+
+    /// The player is in the overworld right now (not inside a building or
+    /// dungeon; unknown counts as outside).
+    pub fn is_outside(&self) -> bool {
+        self.position.is_none_or(|p| p.dimension == crate::core::types::OVERWORLD)
     }
 
     /// A nearby dungeon respawned (user request): notification + sound

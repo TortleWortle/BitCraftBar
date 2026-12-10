@@ -1,6 +1,6 @@
 //! Main window (user request, design "Main window (settings) · 680 V2"):
 //! a sidebar with pages (General, Accounts, Prospecting, Dungeons,
-//! Fishing) plus the update row and Quit, and the selected page on the
+//! Mining, Forestry, Fishing, Hunting, Slayer) plus the update row and Quit, and the selected page on the
 //! right. Accounts holds the character cards (the floating window's
 //! content plus the full crafts list and total XP, with mute / floating
 //! window buttons) and the "Add character" search. Replaced the invisible
@@ -17,6 +17,7 @@ use gpui::{
 use crate::core::drops::DropKind;
 use crate::core::dungeons;
 use crate::core::placeables::Category;
+use crate::core::slayer::{self, MobKind};
 use crate::core::status::HealthStatus;
 use crate::core::types::Rarity;
 use crate::model::Model;
@@ -65,10 +66,11 @@ enum Page {
     Forestry,
     Fishing,
     Hunting,
+    Slayer,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::General,
         Page::Accounts,
         Page::Prospecting,
@@ -77,6 +79,7 @@ impl Page {
         Page::Forestry,
         Page::Fishing,
         Page::Hunting,
+        Page::Slayer,
     ];
 
     fn label(self) -> &'static str {
@@ -89,6 +92,7 @@ impl Page {
             Page::Forestry => "Forestry",
             Page::Fishing => "Fishing",
             Page::Hunting => "Hunting",
+            Page::Slayer => "Slayer",
         }
     }
 }
@@ -1416,6 +1420,168 @@ impl MainWindow {
     }
 }
 
+impl MainWindow {
+    // ---- Slayer ----
+
+    /// Slayer (user request): the slayer window's switch, then a group per
+    /// monster family with a card per variant (dungeon variants left out).
+    fn slayer_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
+        let settings = &state.settings;
+        let mut body = vec![
+            page_title("Slayer").into_any_element(),
+            group("Display")
+                .child(self.toggle_with_note(
+                    "slayer-window",
+                    "Slayer window",
+                    "The nearest mob or den of each kind picked below, and the same on the minimap overlay (place and calibrate it from the window; set the game's minimap to Locked).",
+                    settings.slayer_window,
+                    theme,
+                    |s, v| s.slayer_window = v,
+                ))
+                .child(setting_row("Max range", 4.0, self.slayer_ranges(settings.slayer_range, theme), None, theme))
+                .child(div().text_xs().text_color(theme.secondary).child(
+                    "How far the minimap's edge markers point, in the game's distance units (only things in your region).",
+                ))
+                .child(setting_row("Text size", 4.0, self.slayer_text_sizes(settings.slayer_text_size, theme), Some("px"), theme))
+                .into_any_element(),
+            separator(theme).into_any_element(),
+            group("Mobs")
+                .child(div().text_xs().text_color(theme.secondary).child(
+                    "Click a card to track its mobs (dots on the minimap). The triangle tracks its dens (triangles); only Jakyls have dens.",
+                ))
+                .into_any_element(),
+        ];
+        for (family, kinds) in slayer::families() {
+            body.push(
+                group(family)
+                    .child(card_grid(kinds.into_iter().map(|k| self.slayer_card(k, settings, theme).into_any_element())))
+                    .into_any_element(),
+            );
+        }
+        body
+    }
+
+    /// The rim arcs' max range choices (user request), game units.
+    fn slayer_ranges(&self, range: u32, theme: Theme) -> Vec<gpui::Stateful<gpui::Div>> {
+        slayer::RANGES
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let state = self.state.clone();
+                let label = if value == u32::MAX { "Region".to_string() } else { group_thousands(value as i64) };
+                choice(("slayer-range", i), label, value == range, theme).on_click(move |_, _, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        s.settings.slayer_range = value;
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The minimap labels' text size choices (user request), px.
+    fn slayer_text_sizes(&self, size: u32, theme: Theme) -> Vec<gpui::Stateful<gpui::Div>> {
+        slayer::TEXT_SIZES
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let state = self.state.clone();
+                choice(("slayer-text", i), value.to_string(), value == size, theme).on_click(move |_, _, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        s.settings.slayer_text_size = value;
+                        s.settings.save();
+                        cx.notify();
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// A monster variant's card: its color and name; click = its mobs on
+    /// / off, the triangle in the corner = its dens on / off (user:
+    /// "selected mob and/or den"; only kinds with a den resource).
+    fn slayer_card(&self, k: &'static MobKind, settings: &Settings, theme: Theme) -> impl IntoElement {
+        let target = settings.slayer_target(k.enemy_type);
+        let has_den = k.den.is_some();
+        let (mobs, dens) = target.map_or((false, false), |t| (t.mobs, t.dens && has_den));
+        let on = mobs || dens;
+        let status = match (mobs, dens) {
+            (true, true) => "Mobs · dens",
+            (true, false) => "Mobs",
+            (false, true) => "Dens",
+            (false, false) => "Off",
+        };
+        let color = rgb(k.color);
+        let green = status_color(HealthStatus::Healthy);
+        let t = k.enemy_type;
+        let (st_card, st_den) = (self.state.clone(), self.state.clone());
+        let card = div()
+            .id(("slayer", t as usize))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .min_h(px(56.0))
+            .pl(px(10.0))
+            .pr(px(if has_den { 36.0 } else { 10.0 }))
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .cursor_pointer()
+            .when(on, |d| d.border_color(green).bg(rgba(0x34c7591f)))
+            .when(!on, |d| d.border_color(theme.border).text_color(theme.secondary).hover(move |s| s.bg(theme.hover)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().size(px(9.0)).flex_none().rounded_full().bg(color))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(k.variant)),
+            )
+            .child(div().text_xs().text_color(theme.secondary).child(status))
+            .tooltip(crate::floating::tooltip(
+                format!("{}: click to {} its mobs", k.name, if mobs { "stop tracking" } else { "track" }),
+                theme,
+            ))
+            .on_click(move |_, _, cx: &mut App| {
+                st_card.update(cx, |s, cx| {
+                    s.settings.set_slayer_target(t, Some(!mobs), None);
+                    s.settings.save();
+                    cx.notify();
+                })
+            });
+        let den = div()
+            .id(("slayer-den", t as usize))
+            .absolute()
+            .top_1()
+            .right_1()
+            .size(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .occlude()
+            .hover(move |s| s.bg(theme.selected))
+            .text_size(px(13.0))
+            .text_color(if dens { color } else { theme.secondary })
+            .child(if dens { "▲" } else { "△" })
+            .tooltip(crate::floating::tooltip(
+                format!("{} {} dens", if dens { "Stop tracking" } else { "Track" }, k.name),
+                theme,
+            ))
+            .on_click(move |_, _, cx: &mut App| {
+                cx.stop_propagation();
+                st_den.update(cx, |s, cx| {
+                    s.settings.set_slayer_target(t, None, Some(!dens));
+                    s.settings.save();
+                    cx.notify();
+                })
+            });
+        div().flex_1().min_w_0().relative().child(card).when(has_den, |d| d.child(den))
+    }
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
@@ -1450,6 +1616,7 @@ impl Render for MainWindow {
                 "A lure attracts animals for 2 minutes after you place it. Alert when it runs out.",
                 &[DropKind::AnimalLure],
             ),
+            Page::Slayer => self.slayer_page(state, theme),
         };
 
         div()

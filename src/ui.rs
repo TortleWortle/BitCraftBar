@@ -106,6 +106,10 @@ pub struct AppState {
     /// try puts it somewhere else).
     pub minimap_calibration: Option<crate::core::minimap::Calibration>,
     pub minimap_attempt: u32,
+    /// The slayer window (`crate::slayer_window`), and the slayer lookups
+    /// last asked of the network (character, kinds).
+    pub slayer_window: Option<crate::slayer_window::Handle>,
+    slayer_sent: Option<(Option<String>, crate::core::slayer::Picked)>,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -166,6 +170,8 @@ impl AppState {
             minimap_unlocked: false,
             minimap_calibration: None,
             minimap_attempt: 0,
+            slayer_window: None,
+            slayer_sent: None,
             picking: false,
             query: String::new(),
             results: Vec::new(),
@@ -184,6 +190,26 @@ impl AppState {
 
     pub fn character(&self, user_id: &str) -> Option<&Model> {
         self.characters.iter().find(|m| m.user_id == user_id)
+    }
+
+    /// The character the slayer window follows (one window, one set of
+    /// lookups): the first that's online (unknown counts as online), else
+    /// the first.
+    pub fn slayer_character(&self) -> Option<&Model> {
+        self.characters.iter().find(|m| !m.is_offline).or_else(|| self.characters.first())
+    }
+
+    /// Tell the network which character's slayer lookups to run, and for
+    /// which kinds, when that changes (none: window off / nothing picked).
+    fn sync_slayer(&mut self) {
+        let wanted = match self.slayer_character().filter(|_| self.settings.slayer_active()) {
+            Some(m) => (Some(m.user_id.clone()), crate::core::slayer::Picked::new(&self.settings.slayer_picks())),
+            None => (None, Default::default()),
+        };
+        if self.slayer_sent.as_ref() != Some(&wanted) {
+            let _ = self.net.send(Command::Slayer { user: wanted.0.clone(), picked: wanted.1.clone() });
+            self.slayer_sent = Some(wanted);
+        }
     }
 
     /// Status for picking the tray character (loading = warning).
@@ -303,6 +329,7 @@ impl AppState {
         if settings_changed {
             self.settings.save();
         }
+        self.sync_slayer();
         self.alert_dungeon_runs();
         let several = self.characters.len() > 1;
         if let Some(tray) = &mut self.tray {

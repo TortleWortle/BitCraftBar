@@ -113,6 +113,36 @@ pub struct Settings {
     /// threat (user request, default 90; its sound is `sounds.threat`).
     #[serde(default = "default_threat_alert_percent")]
     pub threat_alert_percent: u32,
+    /// The slayer window (user request; default off): the picked monster
+    /// kinds' nearest mob / den, and the same on the minimap overlay.
+    #[serde(default)]
+    pub slayer_window: bool,
+    /// Picked monster kinds and whether their mobs and / or dens show
+    /// (main window *Slayer* page). A kind with both off isn't kept.
+    #[serde(default)]
+    pub slayer_targets: Vec<crate::core::slayer::Target>,
+    /// Where the slayer window was moved (top-left, logical screen
+    /// coordinates).
+    #[serde(default)]
+    pub slayer_origin: Option<(f32, f32)>,
+    /// How far the minimap's rim arcs point (user request: "Max-range
+    /// should be configurable"), in the game's units like the distances
+    /// shown (small tiles / 3); `u32::MAX` = the whole region. One of
+    /// `slayer::RANGES`, default 500.
+    #[serde(default = "default_slayer_range")]
+    pub slayer_range: u32,
+    /// The minimap labels' text size (user request: "add a font size
+    /// option"), px; one of `slayer::TEXT_SIZES`, default 9.
+    #[serde(default = "default_slayer_text_size")]
+    pub slayer_text_size: u32,
+}
+
+fn default_slayer_range() -> u32 {
+    crate::core::slayer::DEFAULT_RANGE
+}
+
+fn default_slayer_text_size() -> u32 {
+    crate::core::slayer::DEFAULT_TEXT_SIZE
 }
 
 fn default_threat_alert_percent() -> u32 {
@@ -377,6 +407,11 @@ impl Default for Settings {
             cast_bar_threat: default_cast_bar(),
             boss_room_players: default_boss_room_players(),
             threat_alert_percent: default_threat_alert_percent(),
+            slayer_window: false,
+            slayer_targets: Vec::new(),
+            slayer_origin: None,
+            slayer_range: default_slayer_range(),
+            slayer_text_size: default_slayer_text_size(),
         }
     }
 }
@@ -458,6 +493,43 @@ impl Settings {
         toggle_key(&mut self.silent_sections, section, !on);
     }
 
+    /// A monster kind's slayer pick (None: not picked).
+    pub fn slayer_target(&self, enemy_type: i64) -> Option<crate::core::slayer::Target> {
+        self.slayer_targets.iter().find(|t| t.enemy_type == enemy_type).copied()
+    }
+
+    /// Show a kind's mobs / dens (`None` keeps that part); dropped when
+    /// both are off.
+    pub fn set_slayer_target(&mut self, enemy_type: i64, mobs: Option<bool>, dens: Option<bool>) {
+        let current = self.slayer_target(enemy_type).unwrap_or(crate::core::slayer::Target { enemy_type, mobs: false, dens: false });
+        let target = crate::core::slayer::Target {
+            enemy_type,
+            mobs: mobs.unwrap_or(current.mobs),
+            dens: dens.unwrap_or(current.dens),
+        };
+        match self.slayer_targets.iter().position(|t| t.enemy_type == enemy_type) {
+            _ if !target.mobs && !target.dens => self.slayer_targets.retain(|t| t.enemy_type != enemy_type),
+            Some(i) => self.slayer_targets[i] = target,
+            None => self.slayer_targets.push(target),
+        }
+    }
+
+    /// The picks that apply: dens only for kinds that have one (a saved
+    /// pick may predate that rule).
+    pub fn slayer_picks(&self) -> Vec<crate::core::slayer::Target> {
+        let has_den = |t: i64| crate::core::slayer::mob(t).is_some_and(|m| m.den.is_some());
+        self.slayer_targets
+            .iter()
+            .map(|t| crate::core::slayer::Target { dens: t.dens && has_den(t.enemy_type), ..*t })
+            .filter(|t| t.mobs || t.dens)
+            .collect()
+    }
+
+    /// The slayer window is on with something picked (lookups, minimap).
+    pub fn slayer_active(&self) -> bool {
+        self.slayer_window && !crate::core::slayer::Picked::new(&self.slayer_targets).is_empty()
+    }
+
     pub fn character(&self, user_id: &str) -> Option<&CharacterSettings> {
         self.characters.iter().find(|c| c.user_id == user_id)
     }
@@ -506,6 +578,30 @@ mod tests {
         assert_eq!(s.dungeon_alert_lead, crate::core::dungeons::DEFAULT_LEAD);
         // Nor sections: all shown and notifying.
         assert!(Category::ALL.iter().all(|c| s.shows(*c) && s.notifies(*c)));
+    }
+
+    #[test]
+    fn slayer_targets() {
+        let mut s = Settings::parse(b"{}").unwrap();
+        assert!(!s.slayer_window && s.slayer_targets.is_empty() && !s.slayer_active());
+        // Card click: mobs; ▲: dens; both off: dropped.
+        s.set_slayer_target(17, Some(true), None);
+        s.set_slayer_target(17, None, Some(true));
+        assert_eq!(s.slayer_target(17), Some(crate::core::slayer::Target { enemy_type: 17, mobs: true, dens: true }));
+        s.set_slayer_target(17, Some(false), None);
+        assert!(s.slayer_target(17).is_some_and(|t| t.dens && !t.mobs));
+        s.set_slayer_target(17, None, Some(false));
+        assert!(s.slayer_targets.is_empty());
+        // Saved and read back.
+        s.set_slayer_target(19, Some(true), None);
+        s.slayer_window = true;
+        let back = Settings::parse(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(back.slayer_active() && back.slayer_target(19).is_some_and(|t| t.mobs && !t.dens));
+        assert_eq!(back.slayer_range, crate::core::slayer::DEFAULT_RANGE);
+        assert_eq!(back.slayer_text_size, crate::core::slayer::DEFAULT_TEXT_SIZE);
+        // Dens of a kind without any (King Jakyl) don't count.
+        s.set_slayer_target(19, Some(false), Some(true));
+        assert!(s.slayer_picks().is_empty() && !s.slayer_active());
     }
 
     #[test]

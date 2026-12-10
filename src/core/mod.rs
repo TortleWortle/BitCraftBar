@@ -9,6 +9,7 @@ pub mod minimap;
 pub mod placeables;
 pub mod prospecting;
 pub mod skill;
+pub mod slayer;
 pub mod status;
 pub mod trackers;
 pub mod types;

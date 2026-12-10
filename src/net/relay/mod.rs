@@ -10,7 +10,7 @@
 //! (the only place column numbers appear); one file per feature with its
 //! queries (the fixed set's and the lookups it needs) and the code that
 //! reads its rows: [`player`], [`crafts`], [`placeables`], [`gather`],
-//! [`prospecting`], [`dungeons`], [`combat`], [`market`].
+//! [`prospecting`], [`dungeons`], [`combat`], [`market`], [`slayer`].
 
 mod combat;
 mod crafts;
@@ -20,6 +20,7 @@ mod market;
 mod placeables;
 mod player;
 mod prospecting;
+mod slayer;
 mod store;
 mod tables;
 
@@ -40,6 +41,7 @@ use crate::core::dungeon_run::DungeonRoom;
 use crate::core::dungeons::Dungeon;
 use crate::core::placeables::OwnedPlaceables;
 use crate::core::prospecting::Prospect;
+use crate::core::slayer::{Interest, SlayerData};
 use crate::core::types::{CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Position, RawBuff, TradeOffer};
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -81,6 +83,9 @@ struct Feed {
     /// Crafts: other players' crafts the character worked on: craft
     /// entity id → their last action on it ([`Feed::update_helped`]).
     helped: HashMap<String, f64>,
+    /// Slayer: the picked monster kinds and where the player is (empty
+    /// unless this character's slayer window is on; set by the hub).
+    interest: Interest,
 }
 
 impl Feed {
@@ -98,6 +103,7 @@ impl Feed {
             last_gather: None,
             positions: VecDeque::new(),
             helped: HashMap::new(),
+            interest: Interest::default(),
         }
     }
 
@@ -132,6 +138,7 @@ impl Feed {
         self.market_lookups(&mut q);
         self.dungeons_lookups(&mut q);
         self.combat_lookups(&mut q);
+        self.slayer_lookups(&mut q);
         q
     }
 
@@ -211,6 +218,7 @@ impl Feed {
             market: self.market(region),
             dungeons: self.dungeons(region),
             fights: self.fights(),
+            slayer: self.slayer(region),
         }
     }
 }
@@ -247,6 +255,8 @@ pub struct RegionData {
     pub dungeons: Vec<Dungeon>,
     /// Enemies with contribution rows (DPS meter).
     pub fights: Vec<Fight>,
+    /// Picked monster kinds' dens and live mobs (slayer window).
+    pub slayer: SlayerData,
 }
 
 pub enum RegionUpdate {
@@ -261,12 +271,13 @@ pub fn is_transient(reason: &str) -> bool {
 }
 
 /// Follows `user`'s rows in one region's database until cancelled.
-pub async fn run(user: String, region: i64, emit: impl Fn(RegionUpdate)) {
+/// `interest`: what the slayer window wants looked up (changes live).
+pub async fn run(user: String, region: i64, mut interest: tokio::sync::watch::Receiver<Interest>, emit: impl Fn(RegionUpdate)) {
     let mut feed = Feed::new(user);
     let mut backoff = Duration::from_secs(1);
     loop {
         emit(RegionUpdate::State(RelayState::Connecting));
-        let wait = match session(&mut feed, region, &emit, &mut backoff).await {
+        let wait = match session(&mut feed, region, &mut interest, &emit, &mut backoff).await {
             Err(reason) => {
                 // "module is still loading its initial state from upstream;
                 // retry shortly" happens while the relay restarts.
@@ -289,6 +300,7 @@ pub async fn run(user: String, region: i64, emit: impl Fn(RegionUpdate)) {
 async fn session(
     feed: &mut Feed,
     region: i64,
+    interest: &mut tokio::sync::watch::Receiver<Interest>,
     emit: &impl Fn(RegionUpdate),
     backoff: &mut Duration,
 ) -> Result<(), String> {
@@ -311,6 +323,10 @@ async fn session(
     };
     let (mut sink, mut stream) = ws.split();
     feed.reset_connection();
+    feed.interest = interest.borrow_and_update().clone();
+    // The hub (the sender) outlives its feeds; if it's gone anyway, stop
+    // waiting on it rather than spin.
+    let mut interest_open = true;
     if sink.send(feed.stable_message()).await.is_err() {
         return Ok(());
     }
@@ -382,6 +398,24 @@ async fn session(
                 emit(RegionUpdate::State(RelayState::Live));
                 emit(RegionUpdate::Data(feed.region_data(region, first_data)));
                 first_data = false;
+            },
+            changed = interest.changed(), if interest_open => {
+                if changed.is_err() {
+                    interest_open = false;
+                    continue;
+                }
+                feed.interest = interest.borrow_and_update().clone();
+                for m in feed.sync_lookups() {
+                    if sink.send(m).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                // Lookups dropped (or nothing new to wait for): the data
+                // changes now.
+                if !feed.stable_pending && feed.pending.is_empty() {
+                    emit(RegionUpdate::Data(feed.region_data(region, first_data)));
+                    first_data = false;
+                }
             },
             _ = ping.tick() => {
                 if awaiting_pong.is_some_and(|sent| sent.elapsed() >= Duration::from_secs(10)) {

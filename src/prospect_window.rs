@@ -267,7 +267,7 @@ fn timer_row(
 /// it from here is fine): unlock to drag it onto the game's minimap /
 /// lock, its size, and the scale calibration (click the shown circle on
 /// the minimap and walk there; redo after zooming).
-fn minimap_controls(
+pub(crate) fn minimap_controls(
     state: &Entity<AppState>,
     unlocked: bool,
     calibrating: bool,

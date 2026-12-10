@@ -6,6 +6,12 @@
 //! a marker on the rim when the estimate is off the minimap. Placed from
 //! the prospecting window (Move / size, user's choice), scale calibrated
 //! there too (`core::minimap`: click the shown marker, walk there).
+//! Also the slayer window's picked monster kinds (user request): mobs on
+//! the minimap as dots and dens as triangles in the kind's color, and a
+//! piece of the rim in that color toward the nearest one when none is on
+//! it, with its rough distance (`core::slayer::SlayerData::overlay`; only
+//! the player's region, within the max range setting); placed and
+//! calibrated from the slayer window as well.
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Entity, MouseButton, PathBuilder, Pixels, Point, Render, Rgba, Subscription,
@@ -15,6 +21,7 @@ use gpui::{
 
 use crate::core::minimap::{self, Calibration, PendingClick, Progress};
 use crate::core::prospecting::{FIND_RADIUS, Prospect};
+use crate::core::slayer::{self, Overlay};
 use crate::floating::PROSPECT_RGB;
 use crate::ui::AppState;
 
@@ -46,16 +53,18 @@ fn frame(center: Point<Pixels>, radius: f32) -> Bounds<Pixels> {
 }
 
 /// Open / close the overlay: for the first character that's prospecting
-/// (setting on).
+/// (setting on), else the slayer window's character (window on, kinds
+/// picked).
 pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     let (wanted, open) = {
         let s = state.read(cx);
-        let wanted = s
+        let prospecting = s
             .settings
             .minimap_overlay
             .then(|| s.characters.iter().find(|m| m.prospecting().is_some()).map(|m| m.user_id.clone()))
             .flatten();
-        (wanted, s.minimap_window.as_ref().map(|(id, _)| id.clone()))
+        let slayer = s.settings.slayer_active().then(|| s.slayer_character().map(|m| m.user_id.clone())).flatten();
+        (prospecting.or(slayer), s.minimap_window.as_ref().map(|(id, _)| id.clone()))
     };
     if wanted == open {
         return;
@@ -207,9 +216,68 @@ impl Render for MinimapWindow {
         let (_, radius) = placement(state, cx);
         let unlocked = state.minimap_unlocked;
         let Some(m) = state.character(&self.user_id) else { return div().into_any_element() };
-        let p = m.prospecting().cloned();
+        let p = m.prospecting().cloned().filter(|_| state.settings.minimap_overlay);
+        // The slayer layer: when this is the slayer window's character,
+        // outside (inside, the game's minimap shows the interior).
         let here = m.overworld_tiles();
         let scale = state.settings.minimap_scale;
+        let slayer: Option<Overlay> = (state.settings.slayer_active()
+            && m.is_outside()
+            && state.slayer_character().is_some_and(|s| s.user_id == self.user_id))
+        .then_some((here, scale))
+        .and_then(|(here, scale)| {
+            // A margin so a mark doesn't stick out over the rim.
+            let reach = (radius as f64 - 1.0 - 5.0) / scale?;
+            let range = slayer::range_tiles(state.settings.slayer_range);
+            Some(m.slayer.overlay(&state.settings.slayer_picks(), here?, reach, range))
+        });
+        // The arcs' distances with the kind's name under them (user
+        // request), just inside each arc (window coordinates; the
+        // minimap's center is the window's). Text size: the setting.
+        let text = state.settings.slayer_text_size as f32;
+        let labels: Vec<gpui::AnyElement> = slayer
+            .iter()
+            .flat_map(|o| o.arcs.iter().enumerate())
+            .filter_map(|(i, arc)| {
+                let k = slayer::mob(arc.enemy_type)?;
+                let distance = slayer::rough_distance(arc.distance);
+                // The label's size, estimated (GPUI measures text only at
+                // layout): ~0.58 em per character, the pill's padding.
+                let chars = k.name.len().max(distance.len()) as f64;
+                let size = (chars * text as f64 * 0.58 + 8.0, 2.0 * text as f64 + 7.0);
+                let half = (radius + PAD) as f64;
+                let rim = arc_radius(radius as f64 - 1.0, i) - ARC_WIDTH - 2.0;
+                let (x, y) = minimap::label_center((half, half), rim, arc.angle, size);
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(x as f32 - 60.0))
+                        .top(px((y - size.1 / 2.0) as f32))
+                        .w(px(120.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(rgba(0x000000a0))
+                                .text_color(rgb(k.color))
+                                .child(
+                                    div()
+                                        .text_size(px(text + 1.0))
+                                        .line_height(px(text + 3.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(distance),
+                                )
+                                .child(div().text_size(px(text)).line_height(px(text + 2.0)).child(k.name)),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect();
         let calibration = state.minimap_calibration.clone().filter(|c| c.user_id == self.user_id);
 
         let hint = |text: &str| {
@@ -226,9 +294,47 @@ impl Render for MinimapWindow {
             (Some(c), _, _) if c.click.is_some() => Some("Walking there…"),
             (Some(c), _, _) if c.failed => Some("Didn't match: click it again"),
             (Some(_), _, _) => Some("Click the circle, walk there"),
-            (None, false, None) => Some("Calibrate in the prospecting window"),
+            (None, false, None) => Some("Calibrate in the prospecting or slayer window"),
             _ => None,
         };
+        // The marks' names in small text under them (user request: "write
+        // in small text what mob it is on the minimap"); one per kind
+        // within `NAME_GAP` px, so a herd isn't a pile of names.
+        let mut names: Vec<gpui::AnyElement> = Vec::new();
+        if let (Some(o), Some(here), Some(scale)) = (&slayer, here, scale) {
+            const NAME_GAP: f64 = 30.0;
+            let half = (radius + PAD) as f64;
+            let mut shown: Vec<(i64, (f64, f64))> = Vec::new();
+            let marks = o.dens.iter().map(|(t, at)| (*t, *at, 6.0)).chain(o.mobs.iter().map(|(t, at)| (*t, *at, 5.0)));
+            for (t, (x, z), below) in marks {
+                let p = (half + (x - here.0) * scale, half - (z - here.1) * scale);
+                if shown.iter().any(|(st, sp)| *st == t && (sp.0 - p.0).hypot(sp.1 - p.1) < NAME_GAP) {
+                    continue;
+                }
+                shown.push((t, p));
+                let Some(k) = slayer::mob(t) else { continue };
+                names.push(
+                    div()
+                        .absolute()
+                        .left(px(p.0 as f32 - 50.0))
+                        .top(px((p.1 + below) as f32))
+                        .w(px(100.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(3.0))
+                                .rounded_sm()
+                                .bg(rgba(0x00000090))
+                                .text_size(px(text))
+                                .line_height(px(text + 2.0))
+                                .text_color(rgb(k.color))
+                                .child(k.name),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         let marker = calibration.as_ref().filter(|c| c.click.is_none()).map(|c| c.marker);
         let map = canvas(
             |_, _, _| {},
@@ -240,6 +346,9 @@ impl Render for MinimapWindow {
                 }
                 if let (Some(p), Some(here), Some(scale)) = (&p, here, scale) {
                     paint_search(window, center, radius as f64 - 1.0, scale, p, here);
+                }
+                if let (Some(overlay), Some(here), Some(scale)) = (&slayer, here, scale) {
+                    paint_slayer(window, center, radius as f64 - 1.0, scale, overlay, here);
                 }
                 if let Some((x, y)) = marker {
                     paint_marker(window, point(c.x + px(x as f32), c.y + px(y as f32)));
@@ -256,6 +365,8 @@ impl Render for MinimapWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| crate::platform::start_window_drag(window))
             })
             .child(map)
+            .children(labels)
+            .children(names)
             .children(message.map(|t| {
                 div().absolute().bottom(px(PAD + radius * 0.18)).left_0().right_0().flex().justify_center().child(hint(t))
             }))
@@ -280,6 +391,52 @@ fn fill(window: &mut Window, points: &[(f64, f64)], color: Rgba) {
     b.add_polygon(&points.iter().copied().map(to_point).collect::<Vec<_>>(), true);
     if let Ok(path) = b.build() {
         window.paint_path(path, color);
+    }
+}
+
+/// A slayer mob: a dot in its kind's color, a dark edge so it shows on
+/// any ground (also the slayer window's icon).
+pub(crate) fn paint_mob(window: &mut Window, c: Point<Pixels>, color: Rgba) {
+    dot(window, c, 4.0, color, rgba(0x000000c0), 1.5);
+}
+
+/// A slayer den: a triangle pointing up in its kind's color, dark edge.
+pub(crate) fn paint_den(window: &mut Window, c: Point<Pixels>, color: Rgba) {
+    let (x, y) = (f64::from(f32::from(c.x)), f64::from(f32::from(c.y)));
+    let points = [(x, y - 6.0), (x + 5.5, y + 4.0), (x - 5.5, y + 4.0)];
+    fill(window, &points, color);
+    let mut b = PathBuilder::stroke(px(1.5));
+    b.add_polygon(&points.iter().copied().map(to_point).collect::<Vec<_>>(), true);
+    if let Ok(path) = b.build() {
+        window.paint_path(path, rgba(0x000000c0));
+    }
+}
+
+/// Rim arcs: width (radians) and thickness (px).
+const ARC_SPAN: f64 = 0.38;
+const ARC_WIDTH: f64 = 4.0;
+
+/// The outer edge of the `i`th rim arc: one lane (5.5 px) further in per
+/// arc, so arcs in the same direction don't hide each other.
+fn arc_radius(radius: f64, i: usize) -> f64 {
+    radius - 1.0 - 5.5 * (i % 4) as f64
+}
+
+/// The slayer layer, north up, the player at the center: rim arcs toward
+/// kinds with nothing on the minimap (their distance labels are elements,
+/// see `render`), then dens, then mobs on top.
+fn paint_slayer(window: &mut Window, center: (f64, f64), radius: f64, scale: f64, overlay: &Overlay, here: (f64, f64)) {
+    let color = |t: i64| slayer::mob(t).map_or(rgb(0xffffff), |k| rgb(k.color));
+    let at = |(x, z): (f64, f64)| (center.0 + (x - here.0) * scale, center.1 - (z - here.1) * scale);
+    for (i, arc) in overlay.arcs.iter().enumerate() {
+        let r = arc_radius(radius, i);
+        fill(window, &minimap::rim_arc(center, r, arc.angle, ARC_SPAN, ARC_WIDTH), color(arc.enemy_type));
+    }
+    for (t, spot) in &overlay.dens {
+        paint_den(window, to_point(at(*spot)), color(*t));
+    }
+    for (t, spot) in &overlay.mobs {
+        paint_mob(window, to_point(at(*spot)), color(*t));
     }
 }
 

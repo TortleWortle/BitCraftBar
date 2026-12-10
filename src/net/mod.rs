@@ -11,13 +11,14 @@ pub mod relay;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::core::combat::Fight;
 use crate::core::dungeons::Dungeon;
 use crate::core::placeables::OwnedPlaceables;
 use crate::core::prospecting::Prospect;
+use crate::core::slayer::{Interest, Picked, SlayerData};
 use crate::core::types::{
     CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, PlayerSummary, Position, RawBuff,
     TradeOffer,
@@ -71,6 +72,9 @@ pub enum NetEvent {
     /// Enemies being fought with every player's contribution (all
     /// regions, by enemy), on change (DPS meter).
     Fights(Vec<Fight>),
+    /// The picked monster kinds' dens and live mobs (all regions), on
+    /// change (slayer window; empty unless this character's is on).
+    Slayer(SlayerData),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -136,6 +140,9 @@ pub enum Command {
     Search(String),
     /// Look for a new release now (main window "Check for updates").
     CheckUpdates,
+    /// Slayer window: look up these monster kinds' mobs / dens for this
+    /// character only (None / empty: for nobody).
+    Slayer { user: Option<String>, picked: Picked },
 }
 
 /// How often to re-read the relay's region list (`/health`); regions are
@@ -166,14 +173,31 @@ pub fn start(out: async_channel::Sender<Outgoing>) -> mpsc::UnboundedSender<Comm
 async fn manager(mut commands: mpsc::UnboundedReceiver<Command>, out: async_channel::Sender<Outgoing>) {
     tokio::spawn(check_updates(out.clone()));
     // One task per tracked character; dropping it aborts it (and its
-    // relay feeds).
-    let mut tracked: HashMap<String, AbortOnDrop> = HashMap::new();
+    // relay feeds). With it, what its slayer lookups are.
+    let mut tracked: HashMap<String, (AbortOnDrop, watch::Sender<Picked>)> = HashMap::new();
+    // The slayer window's character and kinds.
+    let mut slayer: (Option<String>, Picked) = (None, Picked::default());
+    let types_for = |slayer: &(Option<String>, Picked), user: &str| {
+        if slayer.0.as_deref() == Some(user) { slayer.1.clone() } else { Picked::default() }
+    };
     while let Some(command) = commands.recv().await {
         match command {
             Command::Track(user) => {
                 if !tracked.contains_key(&user) {
-                    let task = AbortOnDrop(tokio::spawn(track(user.clone(), out.clone())));
-                    tracked.insert(user, task);
+                    let (types, types_rx) = watch::channel(types_for(&slayer, &user));
+                    let task = AbortOnDrop(tokio::spawn(track(user.clone(), types_rx, out.clone())));
+                    tracked.insert(user, (task, types));
+                }
+            }
+            Command::Slayer { user, picked } => {
+                slayer = (user, picked);
+                for (user, (_, types)) in &tracked {
+                    types.send_if_modified(|current| {
+                        let wanted = types_for(&slayer, user);
+                        let changed = *current != wanted;
+                        *current = wanted;
+                        changed
+                    });
                 }
             }
             Command::Untrack(user) => {
@@ -224,7 +248,7 @@ async fn newer_release() -> Result<Option<api::Release>, String> {
 /// Follows one character: the relay hub, fed with the regions the relay
 /// mirrors (its `/health`). Every region is followed because placeables and
 /// crafting stations stay in their region while the player travels.
-async fn track(user: String, out: async_channel::Sender<Outgoing>) {
+async fn track(user: String, slayer: watch::Receiver<Picked>, out: async_channel::Sender<Outgoing>) {
     let emit = {
         let user = user.clone();
         move |event: NetEvent| {
@@ -232,7 +256,7 @@ async fn track(user: String, out: async_channel::Sender<Outgoing>) {
         }
     };
     let (hub, rx) = mpsc::unbounded_channel();
-    let _hub_task = AbortOnDrop(tokio::spawn(relay_hub(user, rx, emit)));
+    let _hub_task = AbortOnDrop(tokio::spawn(relay_hub(user, rx, slayer, emit)));
     let mut regions: BTreeSet<i64> = BTreeSet::new();
     loop {
         let wait = match api::relay_regions().await {
@@ -262,8 +286,18 @@ enum HubCommand {
 /// loading never looks like missing crafts/plants), then on every change.
 /// A region that's reconnecting keeps its last rows. Regions that refuse
 /// for good (not mirrored) are ignored.
-async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubCommand>, emit: impl Fn(NetEvent)) {
+async fn relay_hub(
+    user: String,
+    mut commands: mpsc::UnboundedReceiver<HubCommand>,
+    mut slayer_types: watch::Receiver<Picked>,
+    emit: impl Fn(NetEvent),
+) {
     let (tx, mut updates) = mpsc::unbounded_channel::<(i64, relay::RegionUpdate)>();
+    // Slayer lookups for every feed: the picked kinds (from the manager)
+    // and where the player is (from the player's region). Declared before
+    // the feeds so it outlives them.
+    let (interest, interest_rx) = watch::channel(Interest { picked: slayer_types.borrow_and_update().clone(), near: None });
+    let mut slayer_types_open = true;
     let mut feeds: HashMap<i64, AbortOnDrop> = HashMap::new();
     let mut states: HashMap<i64, RelayState> = HashMap::new();
     let mut data: HashMap<i64, relay::RegionData> = HashMap::new();
@@ -284,6 +318,7 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
     let mut sent_dungeons: Latch<Vec<Dungeon>> = Latch::default();
     let mut sent_mates: Latch<Vec<String>> = Latch::default();
     let mut sent_fights: Latch<Vec<Fight>> = Latch::default();
+    let mut sent_slayer: Latch<SlayerData> = Latch::default();
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -299,13 +334,26 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                             continue;
                         }
                         let tx = tx.clone();
-                        let task = tokio::spawn(relay::run(user.clone(), region, move |update| {
+                        let task = tokio::spawn(relay::run(user.clone(), region, interest_rx.clone(), move |update| {
                             let _ = tx.send((region, update));
                         }));
                         feeds.insert(region, AbortOnDrop(task));
                     }
                     data_changed = true;
                 }
+            },
+            changed = slayer_types.changed(), if slayer_types_open => {
+                if changed.is_err() {
+                    slayer_types_open = false;
+                    continue;
+                }
+                let picked = slayer_types.borrow_and_update().clone();
+                interest.send_if_modified(|i| {
+                    let changed = i.picked != picked;
+                    i.picked = picked;
+                    changed
+                });
+                continue;
             },
             Some((region, update)) = updates.recv() => {
                 if !feeds.contains_key(&region) {
@@ -352,11 +400,12 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         // are in the region the player is in: the one that has
         // `player_state`. After traveling, the old region can still hold a
         // stale copy while it's reconnecting, so a live region wins.
-        let player = data
+        let player_region = data
             .iter()
             .filter(|(_, d)| d.signed_in.is_some())
             .max_by_key(|(r, _)| states.get(r) == Some(&RelayState::Live))
-            .map(|(_, d)| d);
+            .map(|(r, _)| *r);
+        let player = player_region.and_then(|r| data.get(&r));
         let player_info = player.and_then(|d| {
             Some(RelayPlayer {
                 signed_in: d.signed_in?,
@@ -369,6 +418,15 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
                 prospect: d.prospect.clone(),
             })
         });
+        // Slayer: where the player is (rounded; the last overworld spot
+        // while inside), for the feeds' nearby lookups.
+        if let Some(near) = player.and_then(|d| d.position).and_then(|p| p.overworld_tiles()).map(crate::core::slayer::round_near) {
+            interest.send_if_modified(|i| {
+                let changed = i.near != Some(near);
+                i.near = Some(near);
+                changed
+            });
+        }
         if let Some(info) = sent_player.changed(player_info) {
             emit(NetEvent::RelayPlayer(info));
         }
@@ -408,6 +466,27 @@ async fn relay_hub(user: String, mut commands: mpsc::UnboundedReceiver<HubComman
         // Enemies stay in their region (the dungeon's).
         if let Some(fights) = sent_fights.changed(merge_by(&data, |d| &d.fights, |f| f.enemy.as_str())) {
             emit(NetEvent::Fights(fights));
+        }
+        // Dens, herds and mobs stay in their region; the spawn catalog is
+        // the same in every region.
+        let mut homes: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+        for d in data.values() {
+            for (t, biomes) in &d.slayer.homes {
+                let list = homes.entry(*t).or_default();
+                list.extend(biomes.iter().cloned());
+                list.sort();
+                list.dedup();
+            }
+        }
+        let slayer = SlayerData {
+            dens: merge_by(&data, |d| &d.slayer.dens, |d| d.id.as_str()),
+            herds: merge_by(&data, |d| &d.slayer.herds, |h| h.id.as_str()),
+            mobs: merge_by(&data, |d| &d.slayer.mobs, |m| m.id.as_str()),
+            homes: homes.into_iter().collect(),
+            region: player_region,
+        };
+        if let Some(slayer) = sent_slayer.changed(slayer) {
+            emit(NetEvent::Slayer(slayer));
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if let Some(descs) = Some(descs).filter(|d| !d.is_empty()).and_then(|d| sent_descs.changed(d)) {

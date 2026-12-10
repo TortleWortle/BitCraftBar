@@ -311,9 +311,10 @@ table!(ExtractOutcomeState, "extract_outcome_state", |c| ExtractOutcomeState { t
 
 /// `resource_state` = [entity_id, resource_id, direction].
 pub(super) struct ResourceState {
+    pub id: String,
     pub resource: Option<i64>,
 }
-table!(ResourceState, "resource_state", |c| ResourceState { resource: c.int(1) });
+table!(ResourceState, "resource_state", |c| ResourceState { id: c.id(), resource: c.int(1) });
 
 /// `resource_health_state` = [entity_id, health].
 pub(super) struct ResourceHealthState {
@@ -607,12 +608,59 @@ pub(super) struct InteriorSpawnDesc {
 }
 table!(InteriorSpawnDesc, "interior_spawn_desc", |c| InteriorSpawnDesc { instance: c.int(2), spawn_type: c.tag(6), herd: c.int(13) });
 
-/// `enemy_ai_params_desc` = [id, enemy_type, biome, avg_herd_size,
-/// var_herd_size (0 in dungeons), …].
+/// `enemy_ai_params_desc` = [id, enemy_type (sum; tag = the type),
+/// biome (sum; tag = `biome_desc.biome_type`, 0 = "Dev": dungeon
+/// spawns), avg_herd_size, var_herd_size (0 in dungeons), …].
 pub(super) struct EnemyAiParamsDesc {
+    pub enemy_type: Option<i64>,
+    pub biome: Option<i64>,
     pub avg_herd_size: Option<i64>,
 }
-table!(EnemyAiParamsDesc, "enemy_ai_params_desc", |c| EnemyAiParamsDesc { avg_herd_size: c.int(3) });
+table!(EnemyAiParamsDesc, "enemy_ai_params_desc", |c| EnemyAiParamsDesc {
+    enemy_type: c.tag(1),
+    biome: c.tag(2),
+    avg_herd_size: c.int(3),
+});
+
+/// `biome_desc` = [biome_type (the primary key; a sum in the schema, but
+/// delivered as a plain number, checked live), name, …].
+pub(super) struct BiomeDesc {
+    pub biome: Option<i64>,
+    pub name: Option<String>,
+}
+table!(BiomeDesc, "biome_desc", |c| BiomeDesc { biome: c.int(0).or(c.tag(0)), name: c.str(1) });
+
+/// `enemy_mob_monitor_state` = [entity_id (the enemy's), enemy_type (sum;
+/// tag = the type), herd_entity_id, herd_location {x, z, dimension}
+/// (small tiles; an object in subscribe replies, an array in updates)]:
+/// one row per live enemy (checked: same ids as `enemy_state`).
+pub(super) struct EnemyMobMonitorState {
+    pub id: String,
+    pub enemy_type: Option<i64>,
+    pub herd: Option<String>,
+    pub x: Option<f64>,
+    pub z: Option<f64>,
+    pub dimension: Option<i64>,
+}
+table!(EnemyMobMonitorState, "enemy_mob_monitor_state", |c| {
+    let location = c.get(3);
+    let coord = |name, i| location.and_then(|l| field(l, name, i));
+    EnemyMobMonitorState {
+        id: c.id(),
+        enemy_type: c.tag(1),
+        herd: c.key(2),
+        x: coord("x", 0).and_then(Value::as_f64),
+        z: coord("z", 1).and_then(Value::as_f64),
+        dimension: coord("dimension", 2).and_then(int),
+    }
+});
+
+/// `herd_state` = [entity_id, enemy_ai_params_desc_id, current_population,
+/// …].
+pub(super) struct HerdState {
+    pub params: Option<i64>,
+}
+table!(HerdState, "herd_state", |c| HerdState { params: c.int(1) });
 
 /// `portal_state` = [entity_id, target_building_entity_id, destination_x,
 /// destination_z, destination_dimension, enabled, …].

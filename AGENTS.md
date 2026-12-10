@@ -216,7 +216,7 @@ invisible keepalive window; layout from the user's canvas design "Main
 window (settings) · 680 V2", which replaced one long scrolling page): a
 normal titled window (680×760, resizable) with a **sidebar** (160px:
 General, Accounts, Prospecting, Dungeons, Mining, Forestry, Fishing,
-Hunting; the *Update
+Hunting, Slayer; the *Update
 available* row, or **Check for updates** while none is known (user
 request; see Releases, Update check), and Quit at its bottom) and the selected **page** on the
 right (scrolls), with the app version (`v0.1.3`, small, gray) fixed in
@@ -265,6 +265,8 @@ character search.
   dropped in the design. See DPS meter, Notifications.
 - **Mining**, **Forestry**, **Hunting**: drop alerts (see Drops).
 - **Fishing**: the **escaped fish** alert toggles (see Notifications).
+- **Slayer**: the *Slayer window* switch, the minimap markers' max
+  range and text size, and the monster kinds to track (see Slayer).
 **Character card** (full width of the Accounts page; user request): the floating window's
 content (status line with current craft / gather target, stamina /
 health / food bars, a badge row per shown section) plus **total
@@ -692,7 +694,8 @@ ignored if still in `settings.json`.
 
 **Minimap overlay** (`src/minimap_window.rs`, `src/core/minimap.rs`;
 user request: "render the destination area on the minimap
-(clickthrough like the arrow)", the arrow overlay since removed). The game's minimap (top right) is a
+(clickthrough like the arrow)", the arrow overlay since removed; it
+also draws the slayer window's mobs and dens, see Slayer). The game's minimap (top right) is a
 circle centered on the player; it turns with the camera unless locked
 **north up** in the game, which the user does, so the overlay assumes it
 (the relay has no camera rotation). One transparent, click-through
@@ -738,6 +741,166 @@ a while, user request, then removed: "I don't think it's needed".)
   so calibration doesn't work there). Not seen on screen yet.
 - Not seen on screen yet (only built and unit-tested). Turns green
   once the prize is found, like the prospecting window's map.
+
+## Slayer
+
+User request: "a feature for tracking mobs and their dens" under a
+*Slayer* tab with a "Slayer window" toggle; the window shows the
+picked mobs / dens (each mob its own color), they're tracked on the
+minimap overlay (dots for mobs in range, triangles for dens, "the
+direction on the edge of the minimap like a partial border" when out
+of range), it has the minimap calibration like the prospecting window,
+and it shows how far the nearest mob of each kind is and its region /
+biome. Settings: a category per mob type with a toggle per variant;
+dungeon variants excluded. Follow-ups: "a den is a type of resource on
+the map" (res 2145270439); "show the rough distance on the minimap
+semi-border, also only show the indicators if its in the same region.
+Max-range should be configurable in settings"; "write in small text
+what mob it is on the minimap (if its in range)"; "under the distance
+number on the minimap semi-border also add the mob name, additionally
+add a font size option". `src/core/slayer.rs`
+(tested), `src/slayer_window.rs`, `src/net/relay/slayer.rs` (tested).
+
+- **Kinds** (`slayer::MOBS`, hardcoded like the skills; listed from
+  the relay 2026-12-10): `enemy_desc` tag "Monster" with an
+  `enemy_ai_params_desc` spawn in a real biome. Jakyl (Normal, Alpha,
+  King), Umbura (Normal, Alpha, King), Crab (Desert, Frost), Terratoad
+  (Normal, Swamp), Hive (Drone, Soldier, Queen), Skitch, Araknir
+  (Small: also a T7 dungeon add, but it spawns in Volcanic Crag too).
+  Family = the name's last word, except the hive. **Dungeon variants**
+  only spawn in biome 0 ("Dev", the dungeon spawn tables): Subterranean
+  Jakyl / Skitch / Jakyl Protector, Enraged Alpha Jakyl, Cave Skitch,
+  Giant (Hexite) Skitch, Massive Araknir, Araknir Nest, Starseeker /
+  Immortal mobs, Feral Sentinel; left out. Huntable animals aren't
+  listed (not asked for; they'd be more entries in `MOBS`). Each kind
+  has its own color (`MobKind::color`, all different, none the
+  prospecting purple).
+- **Dens** are **resources on the map** (user correction: the first
+  version called herd homes dens). `resource_desc` 2145270439 **Jakyl
+  Den** (2,000 health, respawns after 12h; `enemy_params_id` →
+  `enemy_ai_params_desc` 121645569 = Jakyl, biome 0) is the **only**
+  one on the map: 9–97 per region in all 9 regions (checked
+  2026-12-10). The catalog's other den-like resources have no rows
+  anywhere (Enraged Drone Nest, the taming quest's puppy dens, the
+  Araknir spawners) or no enemies (Lusul Burrow, one in region 18). So
+  only the normal Jakyl has dens (`MobKind::den`, `slayer::JAKYL_DEN`);
+  a new den resource would be another `den` in `MOBS`. Every Jakyl Den
+  has a Jakyl herd on exactly its spot (region 14: 84 of 1,870 Jakyl
+  herds; the rest are wild biome spawns).
+- **Herds** are where mobs live (`enemy_mob_monitor_state`, below);
+  a herd stands in for its mobs when their positions aren't looked up.
+  Not drawn and not called dens.
+- **Settings** (main window *Slayer* page): *Slayer window* (default
+  **off**, `slayer_window`), **Max range** (user request: how far the
+  minimap's rim arcs point; 100 / 250 / **500** (default) / 1,000 game
+  units or **Region**; `slayer::RANGES`, saved as `slayer_range`,
+  Region = `u32::MAX`; game units (small tiles / 3) because that's what
+  the window's distances and the arcs' labels show; a region is ~1,500
+  across), **Text size** (user request: the minimap labels; 8 / **9**
+  (default) / 10 / 12 / 14 px for the names, the arcs' distances one
+  larger; `slayer::TEXT_SIZES`, saved as `slayer_text_size`), then a
+  group per family with a card per variant
+  (`MainWindow::slayer_card`): **click = track its mobs**, the
+  **triangle** in the corner = **track its dens** (user: "selected mob
+  and/or den"; only on the Jakyl card); green outline while either is
+  on. Saved as `slayer_targets` (`[{enemy_type, mobs, dens}]`; a kind
+  with both off is dropped; a saved den pick of a kind without dens is
+  ignored, `Settings::slayer_picks`).
+- **Which character**: one window and one set of lookups, for
+  `AppState::slayer_character` (the first tracked character that's
+  online, unknown counting as online; else the first).
+  `AppState::sync_slayer` sends `Command::Slayer { user, picked }`
+  (`slayer::Picked`: the kinds whose mobs / dens are picked) when that
+  or the picks change; the manager hands each character's hub its picks
+  (empty for the others) through a `watch`, and the hub passes them on
+  to its region feeds with the player's position (`Interest`, rounded
+  to 25 tiles so walking doesn't re-send it constantly; the last
+  overworld spot while inside). The hub adds the player's region
+  (`SlayerData::region`: the region with their rows).
+- **Data** (all **lookups**, only while the window is on with kinds
+  picked, so nothing is subscribed otherwise; `Feed::slayer_lookups`):
+  - **dens**: `resource_state WHERE resource_id = 2145270439` and
+    `location_state` joined to it (`SELECT l.* FROM location_state l
+    JOIN resource_state r ON l.entity_id = r.entity_id WHERE
+    r.resource_id = …`, accepted; ~90 rows per region), when Jakyl mobs
+    or dens are picked (mobs: to skip the den's own herd for the biome).
+    `Feed::gather_lookups` reads the gather target's `resource_state`
+    row by id since these add other rows.
+  - only with **mobs** picked (dens alone skip all of this, ~1.7 MB a
+    region less): `enemy_mob_monitor_state` = [entity_id (the enemy's;
+    same ids as `enemy_state`), enemy_type (sum), herd_entity_id,
+    herd_location {x, z, dimension} (small tiles)]: **one row per live
+    enemy** with its herd's home. Mobs stay near it (region 14: 99% of
+    10,811 within 57 tiles, max 97). A herd with no mob alive has no row
+    (4,643 of 10,810 herds were empty). Subscribed **whole** (~10,800
+    rows / 1.7 MB per region at first, then ~0.7 changes a second;
+    enemies moving don't change it) in every mirrored region and
+    filtered here: subscriptions can't filter on a sum column ("cannot
+    be parsed as type …"), and joining it to `herd_state` (whose
+    `enemy_ai_params_desc_id` could filter) is refused ("Subscriptions
+    require indexes on join columns": the monitor's herd column has no
+    index). (An `OR` of params ids on that join was accepted, but
+    delivered far fewer updates than expected, so it isn't trusted.)
+  - live positions: `mobile_entity_state WHERE entity_id = …` for the
+    picked mobs whose herd is within 250 tiles (`LIVE_RADIUS`) of the
+    player, nearest herds first, at most 60 per region (`LIVE_MOBS`).
+    These add enemies' rows to that table; readers of the player's own
+    row read it by id already, and the dungeon room lookups filter by
+    the room's dimension.
+  - biome: the nearest herd per kind and region (not a den's own herd:
+    its spawn's biome is 0) gets `herd_state WHERE entity_id = …` (→
+    `enemy_ai_params_desc_id`), with the whole `enemy_ai_params_desc`
+    (141 rows; biome column a sum, 0 = "Dev") and `biome_desc` (19 rows;
+    its `biome_type` key comes as a **plain number**, not a sum, checked
+    live). The catalog also gives the biomes each kind spawns in ("lives
+    in …").
+  A feed sends (`RegionData::slayer`) every den of the kinds with dens
+  picked, the herds within 400 tiles (`HERD_RADIUS`) plus the nearest
+  per kind, the live mobs looked up, and the spawn biomes; the hub
+  merges regions (`NetEvent::Slayer`, on change) into `Model::slayer`.
+  Checked live in region 14: 84 dens with locations; (Jakyl mobs,
+  before dens were resources) 35 herds, 23 live mobs, biomes named.
+- **Window** (`src/slayer_window.rs`, 240px, always on top / no focus /
+  movable like the other overlays; position `slayer_origin`, default top
+  right under the game's minimap): title ("Slayer · <name>" with several
+  characters), ✕ = setting off. A row per picked kind (catalog order):
+  its marks (dot = mobs, triangle = dens, in its color), name, and the
+  **nearest** one's distance + direction in the game's units like the
+  prospecting window ("120 NE", "here";
+  `prospecting::distance_and_direction`), "~" when it's a herd standing
+  in for mobs not looked up. Nearest = the nearest **mob** while mobs are
+  tracked (user: "how far the nearest mob of that type is"; live
+  position, else its herd), the nearest den when only dens are
+  (`SlayerData::nearest`), in **any** region (not limited like the
+  minimap). Under it: "Region 14 · Pine Woods · 3 on minimap" (the
+  region's looked-up biome when the mob's own herd has none; a den
+  shows no biome), or "None alive · lives in Desert Wasteland", "None
+  found yet", "Position unknown (inside, or offline)". Then the
+  **minimap overlay controls** (Move / Lock, − / +, Calibrate), the
+  prospecting window's (`prospect_window::minimap_controls`), once
+  something is picked.
+- **Minimap overlay** (see Prospecting, Minimap overlay): opens for the
+  prospecting character (its setting on) or else the slayer character
+  (window on, kinds picked), and draws the slayer layer when it's the
+  slayer character's and they're outside (inside a building / dungeon
+  the game's minimap shows the interior), **only what's in the
+  player's region** (unknown region: all): **dens as triangles** and
+  **live mobs as dots** in the kind's color (dark edge), each with the
+  **kind's name** in small text under it (the text size setting,
+  kind's color on a dark pill; one name per kind within 30 px, so a
+  herd isn't a pile of names), and for a kind with nothing on the minimap a **piece of the
+  rim** (~22°, 4 px) in its color toward its nearest within the **max
+  range** (`SlayerData::overlay`, `minimap::rim_arc`), each further arc
+  one lane further in so arcs in the same direction don't hide each
+  other, with its **rough distance** and the **kind's name** under it
+  just inside it (game units: tens under 100, fifties under 1,000, then
+  "1.2k"; `slayer::rough_distance`; one pill, pulled in from the rim by
+  its estimated size along the arc's direction,
+  `minimap::label_center`, so it doesn't cover the arc at any angle). Herds standing in for mobs that aren't
+  looked up aren't drawn (only pointed to). The texts are elements over
+  the canvas, not painted.
+- No notification or sound (not asked for). Not seen on screen yet
+  (built, unit-tested, the relay part checked live).
 
 ## Dungeon runs
 
@@ -1297,6 +1460,8 @@ src/minimap_window.rs  Search area over the game's minimap (click-through,
                    calibration)
 src/dps_window.rs  DPS meter (auto open/close in dungeons)
 src/cast_window.rs Boss cast bar (the meter's windups in a thin window)
+src/slayer_window.rs  Slayer window (picked monster kinds' nearest,
+                   minimap controls)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; alerts (notifications + sounds,
@@ -1315,7 +1480,11 @@ src/core/          No GPUI, no I/O (unit-tested):
                    crop / section / drop / escaped fish), placeable stage
                    (catalog rules), PlaceableTracker (ready / needs-care
                    notifications)
-  minimap.rs       Minimap overlay: scale calibration, clip to circle
+  minimap.rs       Minimap overlay: scale calibration, clip to circle,
+                   rim arcs, label placement inside the rim
+  slayer.rs        Slayer: monster kinds (families, variants, colors,
+                   den resource), dens / herds / live mobs, nearest,
+                   the overlay's layer, max range, rough distances
   prospecting.rs   Next prospecting step estimate, search area,
                    movement heading, game coordinates
   drops.rs         Drops (geodes, tree stashes, …) + animal lure expiry
@@ -1353,6 +1522,8 @@ src/net/           Background Tokio runtime ("network" thread):
                    boss mechanic)
     combat.rs      DPS meter fights, claim mates
     market.rs      trade offers, market orders to collect
+    slayer.rs      picked monster kinds: dens (resources), herds, live
+                   positions, biomes
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -1451,7 +1622,7 @@ Events for a character that's no longer tracked are dropped.
   window's own screen, so a window on a second display would have
   jumped).
 - **Overlay windows share `src/overlay.rs`** (floating, prospecting,
-  DPS meter, cast bar, minimap overlay): `open` (the window options:
+  DPS meter, cast bar, minimap overlay, slayer): `open` (the window options:
   PopUp, no focus, transparent, `make_overlay`), `origin` (saved
   position unless its display is gone, else the window's default),
   `remember_origin` (saves moves to a settings field after 500ms),
@@ -1490,7 +1661,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown, monster dens, herds and positions (slayer) | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay/`, hub in `src/net/mod.rs`
@@ -2008,7 +2179,11 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   threat bar, default on), `boss_room_players`
   (T7 boss room alert: other players in it, default 8),
   `threat_alert_percent` (threat alert, % of the top threat, default
-  90) and `sounds.threat` (its sound, default off), per character
+  90) and `sounds.threat` (its sound, default off), `slayer_window`
+  (default off), `slayer_targets` (`[{enemy_type, mobs, dens}]`),
+  `slayer_origin`, `slayer_range` (rim arcs' max range, game units,
+  default 500, `4294967295` = region), `slayer_text_size` (minimap
+  labels, px, default 9), per character
   `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /

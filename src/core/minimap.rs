@@ -131,9 +131,50 @@ pub fn clip_to_circle(points: &[(f64, f64)], center: (f64, f64), radius: f64) ->
     out
 }
 
+/// A piece of the rim as a polygon (screen pixels, y down): `span`
+/// radians wide around `angle` (atan2(dz, dx): 0 = east = right, north =
+/// up), from `radius` inward by `width`. The slayer layer's "partial
+/// border" toward something off the minimap.
+pub fn rim_arc(center: (f64, f64), radius: f64, angle: f64, span: f64, width: f64) -> Vec<(f64, f64)> {
+    const STEPS: usize = 12;
+    let at = |a: f64, r: f64| (center.0 + r * a.cos(), center.1 - r * a.sin());
+    let angles: Vec<f64> = (0..=STEPS).map(|i| angle - span / 2.0 + span * i as f64 / STEPS as f64).collect();
+    let mut points: Vec<(f64, f64)> = angles.iter().map(|&a| at(a, radius)).collect();
+    points.extend(angles.iter().rev().map(|&a| at(a, radius - width)));
+    points
+}
+
+/// Where to center a `w` × `h` label (px) just inside a circle of
+/// `radius` around `center`, toward `angle` (radians, 0 = east, π/2 =
+/// north, screen y down): pulled in by the box's half extent along that
+/// direction, so it touches the rim's inside at any angle.
+pub fn label_center(center: (f64, f64), radius: f64, angle: f64, (w, h): (f64, f64)) -> (f64, f64) {
+    let (c, s) = (angle.cos(), angle.sin());
+    let r = radius - (c.abs() * w + s.abs() * h) / 2.0;
+    (center.0 + r * c, center.1 - r * s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_sit_inside_the_rim() {
+        // East: pulled in by half the width; north: by half the height.
+        assert_eq!(label_center((100.0, 100.0), 50.0, 0.0, (40.0, 20.0)), (130.0, 100.0));
+        let (x, y) = label_center((100.0, 100.0), 50.0, std::f64::consts::FRAC_PI_2, (40.0, 20.0));
+        assert!((x - 100.0).abs() < 1e-9 && (y - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rim_arc_hugs_the_edge() {
+        // North: the top of the circle (screen y up).
+        let arc = rim_arc((100.0, 100.0), 50.0, std::f64::consts::FRAC_PI_2, 0.4, 4.0);
+        assert_eq!(arc.len(), 26);
+        assert!(arc.iter().all(|p| p.1 < 100.0 - 45.0 && (p.0 - 100.0).abs() < 11.0), "{arc:?}");
+        let r: Vec<f64> = arc.iter().map(|p| (p.0 - 100.0).hypot(p.1 - 100.0)).collect();
+        assert!(r.iter().all(|r| (46.0 - 1e-9..=50.0 + 1e-9).contains(r)));
+    }
 
     #[test]
     fn markers_move_around() {

@@ -25,9 +25,11 @@ pub(super) fn queries(u: &str) -> Vec<String> {
 impl Feed {
     /// The target's type (name, max health, tier), its extraction recipe
     /// (→ skill) and its timer's growth recipe (→ timer duration). One
-    /// target at a time.
+    /// target at a time (read by id: the slayer's den lookups add other
+    /// `resource_state` rows).
     pub(super) fn gather_lookups(&self, q: &mut BTreeSet<String>) {
-        for id in self.store.all::<ResourceState>().filter_map(|r| r.resource) {
+        let target = self.store.all::<ExtractOutcomeState>().next().and_then(|o| o.target);
+        if let Some(id) = target.and_then(|t| self.store.by_id::<ResourceState>(&t)).and_then(|r| r.resource) {
             q.insert(format!("SELECT * FROM resource_desc WHERE id = {id}"));
             q.insert(format!("SELECT * FROM extraction_recipe_desc WHERE resource_id = {id}"));
         }
@@ -115,18 +117,28 @@ mod tests {
     #[test]
     fn lookups_follow_the_current_target_only() {
         let mut feed = Feed::new("7".into());
-        // Gathering a Young Beech Tree (resource 12).
-        feed.store.apply(&[update("resource_state", &[], &["[100, 12, 0]"])]);
+        // Gathering a Young Beech Tree (resource 12); a den the slayer
+        // looked up (not the target) doesn't count.
+        feed.store.apply(&[
+            update("extract_outcome_state", &[], &["[7, 100, [0], 1, false]"]),
+            update("resource_state", &[], &["[100, 12, 0]", "[900, 2145270439, 0]"]),
+        ]);
         assert_eq!(
             sent(feed.sync_lookups()),
             ["+SELECT * FROM extraction_recipe_desc WHERE resource_id = 12", "+SELECT * FROM resource_desc WHERE id = 12"]
         );
         assert_eq!(feed.pending.len(), 2);
         // Another tree of the same type: nothing to send.
-        feed.store.apply(&[update("resource_state", &["[100, 12, 0]"], &["[101, 12, 0]"])]);
+        feed.store.apply(&[
+            update("extract_outcome_state", &["[7, 100, [0], 1, false]"], &["[7, 101, [0], 1, false]"]),
+            update("resource_state", &["[100, 12, 0]"], &["[101, 12, 0]"]),
+        ]);
         assert!(feed.sync_lookups().is_empty());
         // A different type: the old lookups go, the new ones come.
-        feed.store.apply(&[update("resource_state", &["[101, 12, 0]"], &["[102, 19, 0]"])]);
+        feed.store.apply(&[
+            update("extract_outcome_state", &["[7, 101, [0], 1, false]"], &["[7, 102, [0], 1, false]"]),
+            update("resource_state", &["[101, 12, 0]"], &["[102, 19, 0]"]),
+        ]);
         let mut changes = sent(feed.sync_lookups());
         changes.sort();
         assert_eq!(
