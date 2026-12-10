@@ -177,6 +177,10 @@ pub struct Model {
     pub dropoffs: Vec<crate::core::traderun::Dropoff>,
     contract_cue: crate::core::traderun::ContractCue,
     stop_cue: crate::core::traderun::StopCue,
+    /// How the character moves (route planning); None while looking up.
+    pub mount: Option<crate::core::route::Mover>,
+    /// The region the player is in.
+    pub region: Option<i64>,
     near_cue: crate::core::traderun::NearCue,
     /// Another app (or this one) is in front, not the game (set by
     /// `main::watch_game_focus`).
@@ -251,6 +255,8 @@ impl Model {
             dropoffs: Vec::new(),
             contract_cue: Default::default(),
             stop_cue: Default::default(),
+            mount: None,
+            region: None,
             near_cue: Default::default(),
             game_away: false,
             claim_mates: Default::default(),
@@ -467,6 +473,8 @@ impl Model {
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
                 self.shipments = player.as_ref().map(|p| p.shipments.clone()).unwrap_or_default();
+                self.mount = player.as_ref().and_then(|p| p.mount.clone());
+                self.region = player.as_ref().map(|p| p.region);
                 if let Some(p) = self.prospect.as_mut() {
                     prospecting::keep_located(p, &mut self.located_ping);
                 }

@@ -154,6 +154,13 @@ pub struct Settings {
     /// (default on).
     #[serde(default = "default_true")]
     pub traderun_alerts: bool,
+    /// Plan a route to the drop-off (terrain, roads, river platforms,
+    /// the mount; user request). Default on.
+    #[serde(default = "default_true")]
+    pub traderun_route: bool,
+    /// What the route optimizes.
+    #[serde(default)]
+    pub traderun_route_mode: crate::core::route::Mode,
 }
 
 fn default_slayer_range() -> u32 {
@@ -452,6 +459,8 @@ impl Default for Settings {
             traderun_window: true,
             traderun_minimap: true,
             traderun_alerts: true,
+            traderun_route: true,
+            traderun_route_mode: Default::default(),
         }
     }
 }

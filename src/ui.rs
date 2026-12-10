@@ -115,6 +115,8 @@ pub struct AppState {
     /// (user id → contract key): not reopened for that contract.
     pub traderun_windows: HashMap<String, crate::traderun_window::Handle>,
     pub traderun_dismissed: HashMap<String, (i64, i64)>,
+    /// Traderun routes and the terrain cache.
+    pub planner: crate::route_planner::Planner,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -179,6 +181,7 @@ impl AppState {
             slayer_sent: None,
             traderun_windows: HashMap::new(),
             traderun_dismissed: HashMap::new(),
+            planner: crate::route_planner::Planner::new(),
             picking: false,
             query: String::new(),
             results: Vec::new(),
@@ -285,15 +288,25 @@ impl AppState {
                     }
                 }
             }
+            Outgoing::Terrain(fetched) => {
+                self.planner.terrain_arrived(fetched);
+                crate::route_planner::sync(self, cx);
+            }
         }
         self.flush();
         cx.notify();
+    }
+
+    /// Send a network command.
+    pub fn send(&self, command: Command) {
+        let _ = self.net.send(command);
     }
 
     pub fn tick(&mut self, cx: &mut Context<Self>) {
         for m in &mut self.characters {
             m.tick();
         }
+        crate::route_planner::sync(self, cx);
         self.flush();
         cx.notify();
     }

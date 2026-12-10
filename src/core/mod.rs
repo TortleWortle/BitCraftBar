@@ -12,6 +12,7 @@ pub mod skill;
 pub mod slayer;
 pub mod status;
 pub mod trackers;
+pub mod route;
 pub mod traderun;
 pub mod types;
 pub mod version;

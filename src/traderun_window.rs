@@ -222,6 +222,8 @@ impl Render for TraderunWindow {
             .text_color(theme.secondary)
             .child(format!("Pays {} coins · {} XP", thousands(route.coins), thousands(route.xp)));
         let more = m.contracts().len().saturating_sub(1);
+        let route_section = (state.settings.traderun_route && m.is_outside() && target.is_some())
+            .then(|| route_section(&self.state, state, m, here, theme));
 
         let card = crate::overlay::card(theme)
             .gap_1p5()
@@ -229,6 +231,7 @@ impl Render for TraderunWindow {
             .child(header)
             .child(pointer)
             .child(timer)
+            .children(route_section)
             .child(pays)
             .when(more > 0, |d| {
                 d.child(div().text_size(px(11.0)).text_color(theme.secondary).child(format!("+{more} more shipment{}", if more == 1 { "" } else { "s" })))
@@ -244,6 +247,95 @@ impl Render for TraderunWindow {
             });
         crate::overlay::sized_to_card(card, self.fit.width(WIDTH)).into_any_element()
     }
+}
+
+/// The planned route (user request): the mode toggle, time and clicks,
+/// the next click, and whether it swims or can't avoid deep water.
+fn route_section(
+    entity: &Entity<AppState>,
+    state: &AppState,
+    m: &crate::model::Model,
+    here: Option<(f64, f64)>,
+    theme: Theme,
+) -> gpui::AnyElement {
+    use crate::core::route::Mode;
+    use crate::route_planner::RouteStatus;
+    let current = state.settings.traderun_route_mode;
+    let modes = div().flex().gap_1().children(Mode::ALL.into_iter().map(|mode| {
+        let on = mode == current;
+        let entity = entity.clone();
+        div()
+            .id(mode.label())
+            .px_1p5()
+            .py_0p5()
+            .rounded_md()
+            .text_size(px(10.0))
+            .cursor_pointer()
+            .when(on, |d| d.bg(rgb(TRADERUN_RGB)).text_color(rgb(0x1c1c1e)).font_weight(FontWeight::SEMIBOLD))
+            .when(!on, |d| d.bg(theme.track).text_color(theme.secondary))
+            .child(mode.label())
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |s, cx| {
+                    s.settings.traderun_route_mode = mode;
+                    s.settings.save();
+                    cx.notify();
+                });
+            })
+    }));
+    let small = |text: String, color: gpui::Rgba| div().text_size(px(11.0)).text_color(color).child(text);
+    let mut lines: Vec<gpui::AnyElement> = Vec::new();
+    let mount = match &m.mount {
+        None => "Checking your mount…".to_string(),
+        Some(mv) => mv.name.as_ref().map_or("On foot".to_string(), |n| format!("On {n}")),
+    };
+    match state.planner.status(&m.user_id) {
+        None | Some(RouteStatus::Planning) => lines.push(small("Planning the route…".into(), theme.secondary).into_any_element()),
+        Some(RouteStatus::Loading) => lines.push(small("Loading terrain…".into(), theme.secondary).into_any_element()),
+        Some(RouteStatus::NoRoute) => lines.push(small("No route found (cliffs all around?)".into(), rgb(0xff9f0a)).into_any_element()),
+        Some(RouteStatus::Ready(r)) => {
+            let clicks = r.clicks();
+            let mut summary = format!(
+                "≈ {} · {clicks} click{}",
+                duration_string(r.seconds.max(1.0)),
+                if clicks == 1 { "" } else { "s" }
+            );
+            if r.road_share >= 0.05 {
+                summary.push_str(&format!(" · {:.0}% road", r.road_share * 100.0));
+            }
+            if r.partial {
+                summary.push_str(" · first part");
+            }
+            lines.push(small(summary, theme.text).into_any_element());
+            if let Some(next) = here.and_then(|h| r.next_click(h).map(|n| (h, n))) {
+                let (dist, dir) = crate::core::prospecting::distance_and_direction(next.0, next.1);
+                lines.push(small(format!("Next click: {dist} {dir}"), theme.secondary).into_any_element());
+            }
+            let water = if r.blocked_tiles > 0 {
+                let who = m.mount.as_ref().and_then(|mv| mv.name.clone()).unwrap_or_else(|| "this mount".into());
+                small(format!("⚠ {who} can't cross: ~{} tiles of deep water, no way around nearby", r.blocked_tiles), rgb(0xff453a))
+                    .font_weight(FontWeight::SEMIBOLD)
+            } else if r.swim_tiles > 0 {
+                small(format!("Swims ~{} tiles of water", r.swim_tiles), rgb(0x64d2ff))
+            } else {
+                small("No swimming".into(), theme.secondary)
+            };
+            lines.push(water.into_any_element());
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(small(mount, theme.secondary))
+                .child(modes),
+        )
+        .children(lines)
+        .into_any_element()
 }
 
 /// 1316 → "1,316".

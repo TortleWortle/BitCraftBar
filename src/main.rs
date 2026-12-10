@@ -21,6 +21,8 @@ mod platform;
 mod settings;
 mod slayer_window;
 mod traderun_window;
+mod route_planner;
+mod terrain_cache;
 mod sound;
 mod tray;
 mod ui;

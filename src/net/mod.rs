@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod relay;
+pub mod terrain;
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -125,6 +126,11 @@ pub struct RelayPlayer {
     pub prospect: Option<Prospect>,
     /// Traderun shipments carried (cargo ids).
     pub shipments: Vec<i64>,
+    /// How the character moves (route planning); None while looking up.
+    pub mount: Option<crate::core::route::Mover>,
+    /// The region the player is in (route planning: whose terrain to ask
+    /// first).
+    pub region: i64,
 }
 
 pub enum Outgoing {
@@ -135,6 +141,8 @@ pub enum Outgoing {
     /// Answer to `Command::CheckUpdates`: the newer release, None when
     /// up to date, or the error.
     UpdateChecked(Result<Option<api::Release>, String>),
+    /// Answer to `Command::FetchTerrain`.
+    Terrain(terrain::Fetched),
 }
 
 pub enum Command {
@@ -148,6 +156,9 @@ pub enum Command {
     /// Slayer window: look up these monster kinds' mobs / dens for this
     /// character only (None / empty: for nobody).
     Slayer { user: Option<String>, picked: Picked },
+    /// Traderun routes: download these terrain chunks, asking the
+    /// `prefer` regions first, then every other mirrored one.
+    FetchTerrain { prefer: Vec<i64>, chunks: Vec<u64> },
 }
 
 /// How often to re-read the relay's region list (`/health`); regions are
@@ -212,6 +223,20 @@ async fn manager(mut commands: mpsc::UnboundedReceiver<Command>, out: async_chan
                 let out = out.clone();
                 tokio::spawn(async move {
                     let _ = out.send(Outgoing::UpdateChecked(newer_release().await)).await;
+                });
+            }
+            Command::FetchTerrain { prefer, chunks } => {
+                let out = out.clone();
+                tokio::spawn(async move {
+                    let mut regions = prefer;
+                    if let Ok(all) = api::relay_regions().await {
+                        for r in all {
+                            if !regions.contains(&r) {
+                                regions.push(r);
+                            }
+                        }
+                    }
+                    let _ = out.send(Outgoing::Terrain(terrain::fetch(regions, chunks).await)).await;
                 });
             }
             Command::Search(query) => {
@@ -423,6 +448,8 @@ async fn relay_hub(
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
                 shipments: d.shipments.clone(),
+                mount: d.mount.clone(),
+                region: player_region?,
             })
         });
         // Slayer: where the player is (rounded; the last overworld spot

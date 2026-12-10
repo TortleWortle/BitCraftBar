@@ -250,6 +250,19 @@ impl Render for MinimapWindow {
                 Some((c.overlay(&m.dropoffs, here?, reach)?, c.route.to))
             })
             .flatten();
+        // The planned route (user request): from the player through the
+        // click points, when the route is this character's.
+        let route_line: Option<(Vec<(f64, f64)>, Option<(f64, f64)>)> = (state.settings.traderun_minimap && m.is_outside())
+            .then(|| {
+                let r = state.planner.route(&self.user_id)?;
+                let here = here?;
+                let next = r.next_click(here)?;
+                let at = r.points.iter().position(|p| *p == next)?;
+                let mut line = vec![here];
+                line.extend_from_slice(&r.points[at..]);
+                Some((line, Some(next)))
+            })
+            .flatten();
         // Its rim arc goes one lane in from the slayer arcs.
         let trade_lane = slayer.as_ref().map_or(0, |o| o.arcs.len());
         // The arcs' distances with the kind's name under them (user
@@ -424,6 +437,9 @@ impl Render for MinimapWindow {
                 if let (Some(overlay), Some(here), Some(scale)) = (&slayer, here, scale) {
                     paint_slayer(window, center, radius as f64 - 1.0, scale, overlay, here);
                 }
+                if let (Some((line, next)), Some(here), Some(scale)) = (&route_line, here, scale) {
+                    paint_route(window, center, radius as f64 - 1.0, scale, line, *next, here);
+                }
                 if let (Some((overlay, _)), Some(here), Some(scale)) = (&trade, here, scale) {
                     paint_traderun(window, center, radius as f64 - 1.0, scale, *overlay, here, trade_lane);
                 }
@@ -514,6 +530,49 @@ fn paint_slayer(window: &mut Window, center: (f64, f64), radius: f64, scale: f64
     }
     for (t, spot) in &overlay.mobs {
         paint_mob(window, to_point(at(*spot)), color(*t));
+    }
+}
+
+/// The traderun route: an amber line through the click points (clipped
+/// to the minimap), a dot at each, a ring at the next one.
+fn paint_route(
+    window: &mut Window,
+    center: (f64, f64),
+    radius: f64,
+    scale: f64,
+    line: &[(f64, f64)],
+    next: Option<(f64, f64)>,
+    here: (f64, f64),
+) {
+    let to_px = |p: (f64, f64)| (center.0 + (p.0 - here.0) * scale, center.1 - (p.1 - here.1) * scale);
+    let mut color = rgb(TRADERUN_RGB);
+    color.a = 0.85;
+    for w in line.windows(2) {
+        let Some((a, b)) = minimap::clip_segment(to_px(w[0]), to_px(w[1]), center, radius) else { continue };
+        let mut shadow = PathBuilder::stroke(px(4.0));
+        shadow.move_to(to_point(a));
+        shadow.line_to(to_point(b));
+        if let Ok(path) = shadow.build() {
+            window.paint_path(path, rgba(0x00000070));
+        }
+        let mut stroke = PathBuilder::stroke(px(2.0));
+        stroke.move_to(to_point(a));
+        stroke.line_to(to_point(b));
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, color);
+        }
+    }
+    let inside = |p: (f64, f64)| ((p.0 - center.0).powi(2) + (p.1 - center.1).powi(2)).sqrt() <= radius - 3.0;
+    for &p in &line[1..] {
+        let q = to_px(p);
+        if !inside(q) {
+            continue;
+        }
+        if Some(p) == next {
+            dot(window, to_point(q), 5.0, rgba(0x00000000), rgb(TRADERUN_RGB), 2.0);
+        } else {
+            dot(window, to_point(q), 2.5, rgb(TRADERUN_RGB), rgba(0x000000c0), 1.0);
+        }
     }
 }
 

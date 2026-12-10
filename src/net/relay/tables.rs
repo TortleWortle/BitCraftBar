@@ -787,3 +787,79 @@ fn pocket_cargo(pocket: &Value) -> Option<i64> {
     };
     if cargo { field(stack, "item_id", 0).and_then(int) } else { None }
 }
+
+// ---- Mounts (traderun routes) ---------------------------------------------
+
+/// `mounting_state` = [entity_id (the player), deployable_entity_id,
+/// deployable_slot (0 = the one steering)].
+pub(super) struct MountingState {
+    pub deployable: Option<String>,
+    pub slot: Option<i64>,
+}
+table!(MountingState, "mounting_state", |c| MountingState { deployable: c.key(1), slot: c.int(2) });
+
+/// `deployable_state_v2` = [entity_id, owner_id, claim_entity_id,
+/// direction, deployable_description_id, …].
+pub(super) struct DeployableState {
+    pub desc: Option<i64>,
+}
+table!(DeployableState, "deployable_state_v2", |c| DeployableState { desc: c.int(4) });
+
+/// `deployable_desc` = [id, name, …, pathfinding_id (5), movement_type
+/// (6), …, speed (10) = [[surface_type (sum: 0 ground, 1 lake, 2 river,
+/// 3 ocean, 4 ocean biome, 5 swamp), speed (world units / s)], …], …].
+pub(super) struct DeployableDesc {
+    pub name: Option<String>,
+    pub pathfinding: Option<i64>,
+    /// Speed by surface type.
+    pub speeds: Vec<(i64, f64)>,
+}
+table!(DeployableDesc, "deployable_desc", |c| DeployableDesc {
+    name: c.str(1),
+    pathfinding: c.int(5),
+    speeds: c
+        .get(10)
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|s| {
+                    let (surface, speed) = match s {
+                        Value::Array(a) => (a.first()?, a.get(1)?),
+                        Value::Object(o) => (o.get("surface_type")?, o.get("speed")?),
+                        _ => return None,
+                    };
+                    Some((tag(surface)?, speed.as_f64()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default(),
+});
+
+/// `pathfinding_desc` = [id, can_walk_on_land, can_swim,
+/// requires_transitions, min_water_depth, max_water_depth,
+/// max_swim_height_delta, avoid_light, climb_up_options (8) =
+/// [[max_elevation_difference, type], …], climb_down_options (9)].
+pub(super) struct PathfindingDesc {
+    pub min_depth: Option<i64>,
+    pub max_depth: Option<i64>,
+    pub swim_delta: Option<i64>,
+    pub climb_up: Option<i64>,
+    pub climb_down: Option<i64>,
+}
+table!(PathfindingDesc, "pathfinding_desc", |c| PathfindingDesc {
+    min_depth: c.int(4),
+    max_depth: c.int(5),
+    swim_delta: c.int(6),
+    climb_up: climb(c.get(8)).max(),
+    climb_down: climb(c.get(9)).min(),
+});
+
+/// The elevation differences of climb options ([[difference, type], …]
+/// or objects).
+fn climb(v: Option<&Value>) -> impl Iterator<Item = i64> + '_ {
+    v.and_then(Value::as_array).into_iter().flatten().filter_map(|o| match o {
+        Value::Array(a) => a.first().and_then(int),
+        Value::Object(m) => m.get("max_elevation_difference").and_then(int),
+        _ => None,
+    })
+}

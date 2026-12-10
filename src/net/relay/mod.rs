@@ -143,6 +143,7 @@ impl Feed {
         self.dungeons_lookups(&mut q);
         self.combat_lookups(&mut q);
         self.slayer_lookups(&mut q);
+        self.traderun_lookups(&mut q);
         q
     }
 
@@ -224,6 +225,7 @@ impl Feed {
             fights: self.fights(),
             slayer: self.slayer(region),
             shipments: self.shipments(),
+            mount: self.mount(),
             dropoffs: self.dropoffs(region),
         }
     }
@@ -266,6 +268,9 @@ pub struct RegionData {
     /// Shipments the character carries (cargo ids; their inventories
     /// show up in every region, the player's region's is used).
     pub shipments: Vec<i64>,
+    /// How the character moves (mount or on foot); None while the mount's
+    /// catalog rows are being looked up.
+    pub mount: Option<crate::core::route::Mover>,
     /// This region's traderun drop-off nodes.
     pub dropoffs: Vec<Dropoff>,
 }

@@ -1073,6 +1073,8 @@ impl MainWindow {
                 ))
                 .into_any_element(),
             separator(theme).into_any_element(),
+            self.traderun_route(state, theme).into_any_element(),
+            separator(theme).into_any_element(),
             group("Notifications")
                 .child(self.toggle(
                     "traderun-alerts",
@@ -1101,6 +1103,60 @@ impl MainWindow {
                 ))
                 .into_any_element(),
         ]
+    }
+
+    /// Route planning (user request): on / off, what it optimizes, and
+    /// the terrain cache ("clear terrain cache", user request).
+    fn traderun_route(&self, state: &AppState, theme: Theme) -> gpui::Div {
+        use crate::core::route::Mode;
+        let settings = &state.settings;
+        let modes: Vec<gpui::Stateful<gpui::Div>> = Mode::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, mode)| {
+                let st = self.state.clone();
+                choice(("route-mode", i), mode.label().to_string(), settings.traderun_route_mode == mode, theme).on_click(
+                    move |_, _, cx: &mut App| {
+                        st.update(cx, |s, cx| {
+                            s.settings.traderun_route_mode = mode;
+                            s.settings.save();
+                            cx.notify();
+                        })
+                    },
+                )
+            })
+            .collect();
+        let cached = state.planner.cache.len();
+        let st = self.state.clone();
+        let clear = small_button("clear-terrain", "Clear terrain cache", theme).on_click(move |_, _, cx: &mut App| {
+            st.update(cx, |s, cx| {
+                s.planner.clear();
+                cx.notify();
+            })
+        });
+        group("Route")
+            .child(self.toggle_with_note(
+                "traderun-route",
+                "Plan a route to the drop-off",
+                "From the terrain, roads, river platforms and your mount. Horses, birds and Goat (I) can't go through deep water: you're warned when a river can't be avoided.",
+                settings.traderun_route,
+                theme,
+                |s, v| s.traderun_route = v,
+            ))
+            .child(setting_row("Optimize for", 4.0, modes, None, theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.secondary)
+                    .child(clear)
+                    .child(format!(
+                        "{cached} terrain chunk{} cached (kept for a day)",
+                        if cached == 1 { "" } else { "s" }
+                    )),
+            )
     }
 
     // ---- Dungeons ----

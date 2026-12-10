@@ -135,6 +135,27 @@ pub fn clip_to_circle(points: &[(f64, f64)], center: (f64, f64), radius: f64) ->
 /// radians wide around `angle` (atan2(dz, dx): 0 = east = right, north =
 /// up), from `radius` inward by `width`. The slayer layer's "partial
 /// border" toward something off the minimap.
+/// The part of segment a–b inside the circle, or None (traderun route
+/// lines).
+pub fn clip_segment(a: (f64, f64), b: (f64, f64), center: (f64, f64), radius: f64) -> Option<((f64, f64), (f64, f64))> {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let (fx, fz) = (a.0 - center.0, a.1 - center.1);
+    let qa = dx * dx + dz * dz;
+    if qa == 0.0 {
+        return (fx * fx + fz * fz <= radius * radius).then_some((a, b));
+    }
+    let qb = 2.0 * (fx * dx + fz * dz);
+    let qc = fx * fx + fz * fz - radius * radius;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc <= 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let t0 = ((-qb - root) / (2.0 * qa)).max(0.0);
+    let t1 = ((-qb + root) / (2.0 * qa)).min(1.0);
+    (t0 < t1).then(|| ((a.0 + dx * t0, a.1 + dz * t0), (a.0 + dx * t1, a.1 + dz * t1)))
+}
+
 pub fn rim_arc(center: (f64, f64), radius: f64, angle: f64, span: f64, width: f64) -> Vec<(f64, f64)> {
     const STEPS: usize = 12;
     let at = |a: f64, r: f64| (center.0 + r * a.cos(), center.1 - r * a.sin());
@@ -222,5 +243,18 @@ mod tests {
         let small = [(0.1, 0.1), (0.2, 0.1), (0.2, 0.2)];
         assert_eq!(clip_to_circle(&small, (0.0, 0.0), 1.0).len(), 3);
         assert!(clip_to_circle(&[(5.0, 5.0), (6.0, 5.0), (6.0, 6.0)], (0.0, 0.0), 1.0).is_empty());
+    }
+
+    #[test]
+    fn segments_clipped_to_the_circle() {
+        let c = (0.0, 0.0);
+        // Inside: unchanged.
+        assert_eq!(clip_segment((-1.0, 0.0), (1.0, 0.0), c, 10.0), Some(((-1.0, 0.0), (1.0, 0.0))));
+        // Through: cut at the rim.
+        let (a, b) = clip_segment((-20.0, 0.0), (20.0, 0.0), c, 10.0).unwrap();
+        assert!((a.0 + 10.0).abs() < 1e-9 && (b.0 - 10.0).abs() < 1e-9);
+        // Outside.
+        assert_eq!(clip_segment((-20.0, 15.0), (20.0, 15.0), c, 10.0), None);
+        assert_eq!(clip_segment((15.0, 0.0), (20.0, 0.0), c, 10.0), None);
     }
 }

@@ -242,7 +242,9 @@ character search.
   on the spot, step found. See Prospecting.
 - **Traderun**: open the contract tracker when carrying a shipment,
   point to the drop-off on the minimap overlay, contract ending /
-  expired notifications (all on by default); *Sounds*: very close to
+  expired notifications (all on by default); *Route*: plan a route to
+  the drop-off, optimize for (fastest / balanced / fewest clicks),
+  clear terrain cache; *Sounds*: very close to
   the drop-off, stopped walking with a shipment (off by default). See
   Traderunning.
 - **Dungeons**: *Nearby dungeons*: **range** (Off, 250, 500,
@@ -981,6 +983,83 @@ shipment in the player's inventory, make this optional".
   the slayer arcs) with its rough distance and the destination biome. No
   max range or region limit (it's where the shipment goes). Outside
   only. Not seen on screen yet.
+- **Route to the drop-off** (user request: "detect the terrain and
+  create an optimal path … you walk much faster on roads, you are much
+  slower in water but there are river platforms … only the goat and
+  cervus can go through water, the horse/bird cannot … warn you if you
+  cannot avoid crossing the river … otherwise tell you if it requires
+  swimming … a toggle between the fastest route or the route with the
+  least clicks, or a balanced mode"; then "the terrain can likely be
+  cached for a day or so, make a 'clear terrain cache'").
+  `src/core/route.rs` (tested), `src/net/terrain.rs`,
+  `src/terrain_cache.rs` (tested), `src/route_planner.rs`.
+  - **Rules** are the game server's (BitCraftPublic `player_move.rs`,
+    `deployable_move.rs`, `terrain_cell.rs`): terrain is per **large
+    tile** (3 small tiles; `terrain_chunk_state`, 32 × 32 cells per
+    chunk, chunk index = z × 1000 + x + 1 in large offset coordinates,
+    checked live): elevation, water level, water body type. Depth =
+    water − elevation; at **depth 5** (`PLAYER_MIN_SWIM_DEPTH`) a player
+    swims and a mount moves at its water speed, below that it's ground.
+    A mount may only be where the depth is within its
+    `pathfinding_desc` min / max and steps at most its climb limits
+    (both tiles wet: `max_swim_height_delta`); on foot at most 6. Live
+    catalog: **Equous I–III, Bird, Goat (I), Ox: max depth 4** (no deep
+    water); **Cervus I–II, Goat II–IV: amphibious**, half speed in
+    water. (The user said "the goat": Goat (I) can't swim in the
+    catalog, so it warns too.) Paving = +35% (every road type), mounted
+    too. River platforms (8 building types, `net::terrain::PLATFORMS`)
+    make their large tile walkable at the water's surface.
+  - **Speeds**: mounts from `deployable_desc.speed` per surface (world
+    units / s ÷ 5.77 per small tile; checked: Equous 27 → 4.7 tiles/s,
+    live mounted median 4.5). On foot the speeds are private:
+    **3 tiles/s** ground (live walking median 3.1, roads mixed in),
+    **1.5 swimming (a guess)**.
+  - **Mount**: `mounting_state WHERE entity_id = <player>` (fixed), then
+    lookups `deployable_state_v2` → `deployable_desc` →
+    `pathfinding_desc` (all checked accepted live;
+    `Feed::mount`, `RelayPlayer::mount`). Slot 0 only (the driver).
+  - **Planning** (`route::plan`): A* by time over large tiles within
+    48 large tiles (`CORRIDOR`) of the straight line, up to 2,000 small
+    tiles ahead (`PLAN_RANGE`; further: planned part way, "first part",
+    again when 400 tiles from its end). Then cut into straight **legs**
+    (one click each, at most the calibrated minimap's radius, else 90
+    small tiles): fewest `time + click cost × legs`, the mode's click
+    cost **Fastest 0.5s, Balanced 6s, Fewest clicks 600s**. A mount that
+    can't get through: planned again allowing the water at a high cost
+    → the warning with the tiles it can't avoid (a leg may not cross
+    more of it than the path does, +2). Re-planned when the player is
+    25 tiles off the route, or the drop-off, mount, mode or click reach
+    changes (`route_planner::sync`, 1s tick, background thread). Live
+    (region 14, 700 tiles): 51 chunks in 10s, plans in 0.03s; a horse
+    there hit a river it couldn't avoid (15 tiles).
+  - **Not modeled**: obstacles (`footprint_tile_state`: trees, rocks,
+    buildings, ~350 KB a chunk; the game's click-to-move walks around
+    them), the game's own pathing between clicks, sprinting, wind.
+  - **Terrain download** (`net::terrain::fetch`, `Command::FetchTerrain`):
+    its own short connection per region (player's region first, then
+    every mirrored one until each chunk is found): terrain by an OR of
+    40 chunk ids, paved tiles (`location_state` joined to
+    `paved_tile_state`, OR of 20 chunks), the region's platforms (one
+    location join per type). Not a subscription.
+  - **Cache** (`terrain_cache::TerrainCache`,
+    `<config dir>/bitcraft-tracker/terrain_cache.json`): chunks and
+    platforms for **24 hours** (`MAX_AGE`), written on a thread; chunks
+    no region had are asked again after an hour. **Clear terrain
+    cache** on the *Traderun* page (with the cached chunk count) drops
+    it and the routes.
+  - **Shown**: in the contract tracker (outside, drop-off known): "On
+    Equous (I)" / "On foot", the mode toggle (Fastest / Balanced / Fewest
+    clicks), "≈ 4m 55s · 13 clicks · 20% road", "Next click: 85 NE",
+    then "Swims ~36 tiles of water" (blue) / "No swimming" / "⚠ Equous
+    (I) can't cross: ~15 tiles of deep water, no way around nearby"
+    (red); "Loading terrain…", "Planning the route…", "No route found".
+    On the minimap overlay: the route as an amber line from the player
+    through the click points (dots), a ring at the next click.
+  - Settings (*Traderun* page, *Route*): *Plan a route to the drop-off*
+    (`traderun_route`, default on), *Optimize for* (`traderun_route_mode`:
+    `fastest` / `balanced` (default) / `fewest_clicks`, also switched in
+    the tracker). Live check: `cargo test --release live_route --
+    --ignored --nocapture`. Not seen on screen yet.
 - **Alerts** (`traderun::ContractCue`, tested; setting
   `traderun_alerts`, default on, `AlertKind::Traderun`): "Contract
   ending — Swamp shipment: 10m left to deliver it at Autumn Forest" at
@@ -1570,7 +1649,10 @@ src/cast_window.rs Boss cast bar (the meter's windups in a thin window)
 src/slayer_window.rs  Slayer window (picked monster kinds' nearest,
                    minimap controls)
 src/traderun_window.rs  Traderun contract tracker (auto open while a
-                   shipment is carried; arrow, time left)
+                   shipment is carried; arrow, time left, route)
+src/route_planner.rs  Traderun routes: when to download terrain and
+                   plan (background), per character
+src/terrain_cache.rs  Downloaded terrain on disk (a day)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; alerts (notifications + sounds,
@@ -1593,6 +1675,7 @@ src/core/          No GPUI, no I/O (unit-tested):
                    rim arcs, label placement inside the rim
   traderun.rs      Traderunning: routes (shipment → drop-off), carried
                    contracts, nearest drop-off, minimap layer, alerts
+  route.rs         Route planning: hex terrain, mounts, A*, click legs
   slayer.rs        Slayer: monster kinds (families, variants, colors,
                    den resource), dens / herds / live mobs, nearest,
                    the overlay's layer, max range, rough distances
@@ -1635,7 +1718,9 @@ src/net/           Background Tokio runtime ("network" thread):
     market.rs      trade offers, market orders to collect
     slayer.rs      picked monster kinds: dens (resources), herds, live
                    positions, biomes
-    traderun.rs    carried shipments (inventory cargo), drop-off nodes
+    traderun.rs    carried shipments (inventory cargo), drop-off nodes,
+                   the ridden mount
+  terrain.rs       one-off terrain / paving / platform downloads
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -1790,7 +1875,8 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown, monster dens, herds and positions (slayer), carried shipments and traderun drop-offs | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown, monster dens, herds and positions (slayer), carried shipments and traderun drop-offs, the ridden mount |
+| Terrain, paved tiles, river platforms (traderun routes) | Relay websocket, one-off downloads (cached a day) | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay/`, hub in `src/net/mod.rs`
@@ -2315,7 +2401,8 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   labels, px, default 9), `traderun_window` / `traderun_minimap` /
   `traderun_alerts` (contract tracker auto-open, minimap drop-off,
   contract notifications; default on), `sounds.traderun_near` /
-  `sounds.traderun_stopped` (default off), `overlays_with_game` (the game-only overlays
+  `sounds.traderun_stopped` (default off), `traderun_route` (default
+  on) / `traderun_route_mode` (default `balanced`), `overlays_with_game` (the game-only overlays
   hide while another app is in front, default on), per character
   `prospect_origin` / `dps_origin` / `traderun_origin` (window positions). An old `prospect_starts` key is
   ignored. The
