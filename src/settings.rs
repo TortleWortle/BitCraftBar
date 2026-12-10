@@ -140,6 +140,20 @@ pub struct Settings {
     /// option"), px; one of `slayer::TEXT_SIZES`, default 9.
     #[serde(default = "default_slayer_text_size")]
     pub slayer_text_size: u32,
+    /// The traderun window opens by itself while a character carries a
+    /// shipment (user request: "activate automatically when there is a
+    /// shipment in the player's inventory, make this optional"; default
+    /// on).
+    #[serde(default = "default_true")]
+    pub traderun_window: bool,
+    /// The minimap overlay points to the drop-off while a shipment is
+    /// carried (default on; needs the overlay calibrated).
+    #[serde(default = "default_true")]
+    pub traderun_minimap: bool,
+    /// "Contract ending" (10 min left) / "Contract expired" notifications
+    /// (default on).
+    #[serde(default = "default_true")]
+    pub traderun_alerts: bool,
 }
 
 fn default_slayer_range() -> u32 {
@@ -210,6 +224,10 @@ pub struct CharacterSettings {
     /// coordinates).
     #[serde(default)]
     pub dps_origin: Option<(f32, f32)>,
+    /// Its traderun window's position (top-left, logical screen
+    /// coordinates).
+    #[serde(default)]
+    pub traderun_origin: Option<(f32, f32)>,
 }
 
 /// The single-character format (before multiple characters): read once
@@ -422,6 +440,9 @@ impl Default for Settings {
             slayer_origin: None,
             slayer_range: default_slayer_range(),
             slayer_text_size: default_slayer_text_size(),
+            traderun_window: true,
+            traderun_minimap: true,
+            traderun_alerts: true,
         }
     }
 }

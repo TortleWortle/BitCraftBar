@@ -10,7 +10,8 @@
 //! (the only place column numbers appear); one file per feature with its
 //! queries (the fixed set's and the lookups it needs) and the code that
 //! reads its rows: [`player`], [`crafts`], [`placeables`], [`gather`],
-//! [`prospecting`], [`dungeons`], [`combat`], [`market`], [`slayer`].
+//! [`prospecting`], [`dungeons`], [`combat`], [`market`], [`slayer`],
+//! [`traderun`].
 
 mod combat;
 mod crafts;
@@ -23,6 +24,7 @@ mod prospecting;
 mod slayer;
 mod store;
 mod tables;
+mod traderun;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -42,6 +44,7 @@ use crate::core::dungeons::Dungeon;
 use crate::core::placeables::OwnedPlaceables;
 use crate::core::prospecting::Prospect;
 use crate::core::slayer::{Interest, SlayerData};
+use crate::core::traderun::Dropoff;
 use crate::core::types::{CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, Position, RawBuff, TradeOffer};
 
 const HOST: &str = "relay.bitcraftsync.app";
@@ -120,6 +123,7 @@ impl Feed {
             market::queries(u),
             dungeons::queries(u),
             combat::queries(u),
+            traderun::queries(u),
         ]
         .concat()
     }
@@ -219,6 +223,8 @@ impl Feed {
             dungeons: self.dungeons(region),
             fights: self.fights(),
             slayer: self.slayer(region),
+            shipments: self.shipments(),
+            dropoffs: self.dropoffs(region),
         }
     }
 }
@@ -257,6 +263,11 @@ pub struct RegionData {
     pub fights: Vec<Fight>,
     /// Picked monster kinds' dens and live mobs (slayer window).
     pub slayer: SlayerData,
+    /// Shipments the character carries (cargo ids; their inventories
+    /// show up in every region, the player's region's is used).
+    pub shipments: Vec<i64>,
+    /// This region's traderun drop-off nodes.
+    pub dropoffs: Vec<Dropoff>,
 }
 
 pub enum RegionUpdate {

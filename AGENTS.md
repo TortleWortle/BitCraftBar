@@ -215,8 +215,8 @@ loading. No notification or sound. Data: relay `closed_listing_state`
 invisible keepalive window; layout from the user's canvas design "Main
 window (settings) · 680 V2", which replaced one long scrolling page): a
 normal titled window (680×760, resizable) with a **sidebar** (160px:
-General, Accounts, Prospecting, Dungeons, Mining, Forestry, Fishing,
-Hunting, Slayer; the *Update
+General, Accounts, Prospecting, Traderun, Dungeons, Mining, Forestry,
+Fishing, Hunting, Slayer; the *Update
 available* row, or **Check for updates** while none is known (user
 request; see Releases, Update check), and Quit at its bottom) and the selected **page** on the
 right (scrolls), with the app version (`v0.1.3`, small, gray) fixed in
@@ -240,6 +240,9 @@ character search.
   turns with the character, minimap overlay (note: set the game's
   minimap to Locked, user request), step timing (search timer); *Sounds*:
   on the spot, step found. See Prospecting.
+- **Traderun**: open the contract tracker when carrying a shipment,
+  point to the drop-off on the minimap overlay, contract ending /
+  expired notifications (all on by default). See Traderunning.
 - **Dungeons**: *Nearby dungeons*: **range** (Off, 250, 500,
   **1,000** (default), 2,500, 5,000 small hex tiles, or **Global**;
   `dungeons::RANGES`, saved as `dungeon_range`, Global = `u32::MAX`;
@@ -904,6 +907,79 @@ add a font size option". `src/core/slayer.rs`
 - No notification or sound (not asked for). Not seen on screen yet
   (built, unit-tested, the relay part checked live).
 
+## Traderunning
+
+User request ("the game has updated and they added a new thing called
+traderunning for merchanting"; BitCraft 1.1 "Midwinter", Merchanting
+part 1, 2026-12-10), then "contract tracker + arrow + minimap direction
+indicator (like slayer)", "activate automatically when there is a
+shipment in the player's inventory, make this optional".
+`src/core/traderun.rs` (tested), `src/net/relay/traderun.rs` (tested),
+`src/traderun_window.rs`.
+
+- **How it works** (found in the live catalog; the public server repo,
+  last pushed 2026-12-04, predates it; no new tables, it reuses
+  resources, cargo and buffs): every biome has "Rumbagh's <biome>
+  Storehouse" buildings (`building_desc` 1874551001–012, invisible,
+  ~9 per region: 4 Safe Meadows, one each of Calm Forest, Breezy,
+  Rocky Garden, Pine Woods and one higher biome; region 13 has 3). Each
+  spawns two **resources** (`building_spawn_desc`): a **Collect** node
+  ("<biome> Storehouse": extract → that biome's **shipment**, cargo
+  1874511001–012, plus a **contract buff** 1874541001–012, 3h,
+  `online_timestamp` false so it runs offline) and a **Dropoff** node
+  ("<X> Dropoff", taking X's shipment; its "Deliver" recipe needs X's
+  contract buff and pays Hex Coins + Merchanting XP (skill 19), 1% a
+  runner's medallion). A biome's shipment always goes to one fixed
+  biome; the routes are closed loops (`traderun::ROUTES`, with level,
+  coins, XP): Safe Meadows ↔ Calm Forest (lvl 1, 44 coins), Breezy →
+  Rocky Garden → Pine Woods → Breezy (20), Swamp ↔ Autumn Forest (30),
+  Misty Tundra ↔ Sapwoods (40), Desert → Snowy Peaks → Jungle → Desert
+  (60, ~7k coins). The high loops cross regions. Shipments can't go in
+  buildings or deployables. The catalog also has nodes for Ocean,
+  Uncharted Ocean, Volcanic Crag, Tropical Canopy, Cave, Deserted Beach
+  with no buildings yet (part 2 is planned for 1.3).
+- **Data**: the carried shipment = cargo in the character's
+  `inventory_state` (fixed query `WHERE owner_entity_id`; pockets' item
+  stacks with item_type 1 = cargo; the rows are in the player's region,
+  the hub takes that region's, `RelayPlayer::shipments`); the contract's
+  end = its buff's start + duration (`active_buff_state`, already read
+  for food); every Dropoff node (fixed: `resource_state WHERE
+  resource_id = … OR …` plus one `location_state` join per node type: an
+  OR inside the join took the relay 5s, one each < 1 ms;
+  `NetEvent::Dropoffs`, all regions merged). Checked live: accepted in a
+  `SubscribeMulti`, 9 nodes with locations in region 14. **Unverified**:
+  a shipment seen in a real run; whether delivering removes the
+  contract buff (the tracker follows the carried shipment, so it
+  doesn't matter).
+- **Contract tracker** (`traderun_window`, per character, 230px, always
+  on top / no focus / movable like the other overlays, position
+  `traderun_origin`): **opens by itself while the character carries a
+  shipment** (online; setting `traderun_window`, default **on**), closes
+  once it's delivered; ✕ hides it for the rest of that contract
+  (`AppState::traderun_dismissed`, by contract buff + end). Shows the
+  route ("Swamp → Autumn Forest"), a **north-up arrow** (amber,
+  `TRADERUN_RGB`; north up like the game's locked minimap) and the
+  distance + direction to the **nearest drop-off that takes the
+  shipment, in any region** ("1240 NE", "Here"; from the last overworld
+  position), its region and coordinates, the **contract's time left** as
+  a bar (green, orange in the last 10 min, red "Contract expired"), what
+  delivering pays, "+N more shipments", and the minimap overlay
+  controls.
+- **Minimap overlay** (see Prospecting, Minimap overlay): opens for the
+  prospecting character, else the first carrying a shipment (setting
+  `traderun_minimap`, default **on**), else the slayer character. Draws
+  the drop-off as an **amber square** with "Drop-off" under it when it's
+  on the minimap, else an **amber rim arc** toward it (one lane in from
+  the slayer arcs) with its rough distance and the destination biome. No
+  max range or region limit (it's where the shipment goes). Outside
+  only. Not seen on screen yet.
+- **Alerts** (`traderun::ContractCue`, tested; setting
+  `traderun_alerts`, default on, `AlertKind::Traderun`): "Contract
+  ending — Swamp shipment: 10m left to deliver it at Autumn Forest" at
+  10 minutes left (`WARN_BEFORE`), "Contract expired" when it runs out,
+  once each per contract, while the shipment is carried. A contract
+  first seen already inside the 10 minutes doesn't warn. No sound.
+
 ## Dungeon runs
 
 User request: "a type of dungeon tracker with a separate toggle that
@@ -1376,6 +1452,7 @@ didn't silence the craft finished sound. Tested in `model.rs`. Sent for:
 | Placeable ready | User request. A tree turns mature, a trap / lobster trap / net / sifter / surveyor fills, an animal is domesticated, rice is grown, … (see Placeables). One per section, debounced like passive crafts. |
 | Animals need care | User request. An animal turns hungry, thirsty or sick (see Placeables). |
 | Boss room (T7) | User request: "for t7 dungeon specifically can you alert when 5+% of people enter the boss room". In the **Araknir Den** (tier 7; its `DungeonProfile::boss_room_alert`), when at least **N other online players** are in the final room, **not counting the character** (going in yourself isn't news): "Boss room — 8 players are in the boss room (20% of 40)" (`dungeon_run::BossRoomAlert`, run by `DungeonRun::update`, tested). N is a setting (user request: "a configurable number of players … default to 8"; it first was 5% of the dungeon's players): `boss_room_players`, default **8** (`DEFAULT_BOSS_ROOM_PLAYERS`), main window *Dungeons* page, *Araknir Den (T7)* group, "Boss room alert when − 8 + other players are in it" (1–99). Once, until the boss room is empty again (wipe, collapse) or the character leaves the dungeon; already past 5% when first seen (entering, app start) alerts too. Counts from the DPS meter's final room signal (`DungeonPresence`, now with the dungeon's tier: its network id = the `dungeon_state` entity, tier from `Feed::dungeons`), so only while the character is in one of the dungeon's rooms (both T7 rooms are combat rooms: region 17's are 436 and 437 = boss, checked live). Works without the DPS meter on. Sound: see Sounds. Not seen in a real run yet. |
+| Contract ending / expired | User request. A carried traderun shipment's contract has 10 minutes left / ran out (see Traderunning). Once each per contract; setting `traderun_alerts`. No sound. |
 | Dungeon run | User request. A dungeon of a tracked tier is being run by a group of at least N players (see Dungeon runs): "Dungeon run — 42 players in Araknir Den (T7) · Region 17 · 3,200 tiles away". Once per run, for every character together (no name in the title). Sound: see Sounds. |
 
 Craft finished, passive craft finished, plants grown, placeable ready and
@@ -1464,6 +1541,8 @@ src/dps_window.rs  DPS meter (auto open/close in dungeons)
 src/cast_window.rs Boss cast bar (the meter's windups in a thin window)
 src/slayer_window.rs  Slayer window (picked monster kinds' nearest,
                    minimap controls)
+src/traderun_window.rs  Traderun contract tracker (auto open while a
+                   shipment is carried; arrow, time left)
 src/model.rs       One character: routes its network events into trackers;
                    loading/offline;
                    status evaluation; alerts (notifications + sounds,
@@ -1484,6 +1563,8 @@ src/core/          No GPUI, no I/O (unit-tested):
                    notifications)
   minimap.rs       Minimap overlay: scale calibration, clip to circle,
                    rim arcs, label placement inside the rim
+  traderun.rs      Traderunning: routes (shipment → drop-off), carried
+                   contracts, nearest drop-off, minimap layer, alerts
   slayer.rs        Slayer: monster kinds (families, variants, colors,
                    den resource), dens / herds / live mobs, nearest,
                    the overlay's layer, max range, rough distances
@@ -1526,6 +1607,7 @@ src/net/           Background Tokio runtime ("network" thread):
     market.rs      trade offers, market orders to collect
     slayer.rs      picked monster kinds: dens (resources), herds, live
                    positions, biomes
+    traderun.rs    carried shipments (inventory cargo), drop-off nodes
 src/tray.rs        Tray icon rendering/updates
 src/notifier.rs    Desktop notifications
 src/sound.rs       Alert sounds (synthesized chimes, rodio)
@@ -1624,7 +1706,7 @@ Events for a character that's no longer tracked are dropped.
   window's own screen, so a window on a second display would have
   jumped).
 - **Overlay windows share `src/overlay.rs`** (floating, prospecting,
-  DPS meter, cast bar, minimap overlay, slayer): `open` (the window options:
+  DPS meter, cast bar, minimap overlay, slayer, traderun): `open` (the window options:
   PopUp, no focus, transparent, `make_overlay`), `origin` (saved
   position unless its display is gone, else the window's default),
   `remember_origin` (saves moves to a settings field after 500ms),
@@ -1633,7 +1715,7 @@ Events for a character that's no longer tracked are dropped.
   (resize to the card; the size last asked for is kept per window view)
   and `close_button`. **Only while the game is in front** (user
   request; setting `overlays_with_game`, default on): the prospecting,
-  minimap, slayer, DPS meter and cast bar windows (`overlay::Shown::WithGame`)
+  minimap, slayer, traderun, DPS meter and cast bar windows (`overlay::Shown::WithGame`)
   hide while another app is in front; the floating windows
   (`Shown::Always`) always show (user's choice). This app counts as in
   front (user request: the main window's settings, placing overlays and
@@ -1680,7 +1762,7 @@ relay is down, data is stale and the **Connection** report says so.
 
 | Data | Source |
 |---|---|
-| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown, monster dens, herds and positions (slayer) | Relay websocket (per region) |
+| XP, stamina, satiation, crafts, passive crafts, plants, food buffs, max stamina/satiation/health, health, position, online status, username, trade offers, market orders to collect, escaped fish, dungeons, prospecting, contribution (DPS meter), the T7 boss's buffs, casts and cooldown, monster dens, herds and positions (slayer), carried shipments and traderun drop-offs | Relay websocket (per region) |
 | Player search, mirrored regions | Relay HTTP API |
 
 ### SpacetimeDB relay — `src/net/relay/`, hub in `src/net/mod.rs`
@@ -2202,9 +2284,11 @@ has them live), `/player/<id>/crafts`, `/claim/*`, inventories, etc.
   (default off), `slayer_targets` (`[{enemy_type, mobs, dens}]`),
   `slayer_origin`, `slayer_range` (rim arcs' max range, game units,
   default 500, `4294967295` = region), `slayer_text_size` (minimap
-  labels, px, default 9), `overlays_with_game` (the game-only overlays
+  labels, px, default 9), `traderun_window` / `traderun_minimap` /
+  `traderun_alerts` (contract tracker auto-open, minimap drop-off,
+  contract notifications; default on), `overlays_with_game` (the game-only overlays
   hide while another app is in front, default on), per character
-  `prospect_origin` / `dps_origin` (window positions). An old `prospect_starts` key is
+  `prospect_origin` / `dps_origin` / `traderun_origin` (window positions). An old `prospect_starts` key is
   ignored. The
   single-character format (`user_id`, `username`, `floating_window` /
   `info_window`, `floating_origin` / `info_origin` at the top level) is

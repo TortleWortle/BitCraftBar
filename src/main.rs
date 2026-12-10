@@ -20,6 +20,7 @@ mod overlay;
 mod platform;
 mod settings;
 mod slayer_window;
+mod traderun_window;
 mod sound;
 mod tray;
 mod ui;
@@ -149,6 +150,7 @@ fn spawn_loops(
                 dps_window::sync(&s, cx);
                 cast_window::sync(&s, cx);
                 slayer_window::sync(&s, cx);
+                traderun_window::sync(&s, cx);
                 minimap_window::sync(&s, cx);
                 minimap_window::check_calibration(&s, cx);
             });

@@ -448,7 +448,7 @@ pub(crate) fn status_line(m: &Model, theme: Theme) -> impl IntoElement {
 /// A taller bar with its value ("212 / 262", "41m") centered inside
 /// (user request). The fill is slightly translucent so the text stays
 /// readable on both the fill and the empty track, in light and dark mode.
-fn labeled_bar(fraction: f64, color: Rgba, text: String, text_color: Rgba, theme: Theme) -> impl IntoElement {
+pub(crate) fn labeled_bar(fraction: f64, color: Rgba, text: String, text_color: Rgba, theme: Theme) -> impl IntoElement {
     let mut fill = color;
     fill.a = 0.7;
     div()

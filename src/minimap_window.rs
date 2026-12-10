@@ -12,6 +12,11 @@
 //! it, with its rough distance (`core::slayer::SlayerData::overlay`; only
 //! the player's region, within the max range setting); placed and
 //! calibrated from the slayer window as well.
+//! And the traderun window's drop-off (user request: "minimap direction
+//! indicator (like slayer)"): an amber crate mark when it's on the
+//! minimap, else an amber rim arc toward it with its distance and the
+//! biome it's in (`core::traderun::Contract::overlay`; any region, no max
+//! range: it's where the shipment goes).
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Entity, MouseButton, PathBuilder, Pixels, Point, Render, Rgba, Subscription,
@@ -23,6 +28,7 @@ use crate::core::minimap::{self, Calibration, PendingClick, Progress};
 use crate::core::prospecting::{FIND_RADIUS, Prospect};
 use crate::core::slayer::{self, Overlay};
 use crate::floating::PROSPECT_RGB;
+use crate::traderun_window::TRADERUN_RGB;
 use crate::ui::AppState;
 
 pub type Handle = WindowHandle<MinimapWindow>;
@@ -53,8 +59,8 @@ fn frame(center: Point<Pixels>, radius: f32) -> Bounds<Pixels> {
 }
 
 /// Open / close the overlay: for the first character that's prospecting
-/// (setting on), else the slayer window's character (window on, kinds
-/// picked).
+/// (setting on), else the first carrying a traderun shipment (setting
+/// on), else the slayer window's character (window on, kinds picked).
 pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     let (wanted, open) = {
         let s = state.read(cx);
@@ -63,8 +69,13 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
             .minimap_overlay
             .then(|| s.characters.iter().find(|m| m.prospecting().is_some()).map(|m| m.user_id.clone()))
             .flatten();
+        let traderun = s
+            .settings
+            .traderun_minimap
+            .then(|| s.characters.iter().find(|m| m.traderun().is_some()).map(|m| m.user_id.clone()))
+            .flatten();
         let slayer = s.settings.slayer_active().then(|| s.slayer_character().map(|m| m.user_id.clone())).flatten();
-        (prospecting.or(slayer), s.minimap_window.as_ref().map(|(id, _)| id.clone()))
+        (prospecting.or(traderun).or(slayer), s.minimap_window.as_ref().map(|(id, _)| id.clone()))
     };
     if wanted == open {
         return;
@@ -231,6 +242,16 @@ impl Render for MinimapWindow {
             let range = slayer::range_tiles(state.settings.slayer_range);
             Some(m.slayer.overlay(&state.settings.slayer_picks(), here?, reach, range))
         });
+        // The traderun layer: carrying a shipment, outside.
+        let trade: Option<(crate::core::traderun::Overlay, &'static str)> = (state.settings.traderun_minimap && m.is_outside())
+            .then(|| {
+                let c = m.traderun()?;
+                let reach = (radius as f64 - 1.0 - 6.0) / scale?;
+                Some((c.overlay(&m.dropoffs, here?, reach)?, c.route.to))
+            })
+            .flatten();
+        // Its rim arc goes one lane in from the slayer arcs.
+        let trade_lane = slayer.as_ref().map_or(0, |o| o.arcs.len());
         // The arcs' distances with the kind's name under them (user
         // request), just inside each arc (window coordinates; the
         // minimap's center is the window's). Text size: the setting.
@@ -278,6 +299,59 @@ impl Render for MinimapWindow {
                 )
             })
             .collect();
+        let text_px = text;
+        let mut labels = labels;
+        let trade_label = |distance: Option<String>, name: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .px_1()
+                .rounded_sm()
+                .bg(rgba(0x000000a0))
+                .text_color(rgb(TRADERUN_RGB))
+                .children(distance.map(|d| {
+                    div().text_size(px(text_px + 1.0)).line_height(px(text_px + 3.0)).font_weight(gpui::FontWeight::SEMIBOLD).child(d)
+                }))
+                .child(div().text_size(px(text_px)).line_height(px(text_px + 2.0)).child(name))
+        };
+        match (trade, here, scale) {
+            (Some((crate::core::traderun::Overlay::Rim { angle, distance }, to)), _, _) => {
+                let distance = slayer::rough_distance(distance);
+                let chars = to.len().max(distance.len()) as f64;
+                let size = (chars * text as f64 * 0.58 + 8.0, 2.0 * text as f64 + 7.0);
+                let half = (radius + PAD) as f64;
+                let rim = arc_radius(radius as f64 - 1.0, trade_lane) - ARC_WIDTH - 2.0;
+                let (x, y) = minimap::label_center((half, half), rim, angle, size);
+                labels.push(
+                    div()
+                        .absolute()
+                        .left(px(x as f32 - 60.0))
+                        .top(px((y - size.1 / 2.0) as f32))
+                        .w(px(120.0))
+                        .flex()
+                        .justify_center()
+                        .child(trade_label(Some(distance), to))
+                        .into_any_element(),
+                );
+            }
+            (Some((crate::core::traderun::Overlay::OnMap(at), _)), Some(here), Some(scale)) => {
+                let half = (radius + PAD) as f64;
+                let p = (half + (at.0 - here.0) * scale, half - (at.1 - here.1) * scale);
+                labels.push(
+                    div()
+                        .absolute()
+                        .left(px(p.0 as f32 - 50.0))
+                        .top(px((p.1 + 7.0) as f32))
+                        .w(px(100.0))
+                        .flex()
+                        .justify_center()
+                        .child(trade_label(None, "Drop-off"))
+                        .into_any_element(),
+                );
+            }
+            _ => {}
+        }
         let calibration = state.minimap_calibration.clone().filter(|c| c.user_id == self.user_id);
 
         let hint = |text: &str| {
@@ -294,7 +368,7 @@ impl Render for MinimapWindow {
             (Some(c), _, _) if c.click.is_some() => Some("Walking there…"),
             (Some(c), _, _) if c.failed => Some("Didn't match: click it again"),
             (Some(_), _, _) => Some("Click the circle, walk there"),
-            (None, false, None) => Some("Calibrate in the prospecting or slayer window"),
+            (None, false, None) => Some("Calibrate in the prospecting, traderun or slayer window"),
             _ => None,
         };
         // The marks' names in small text under them (user request: "write
@@ -349,6 +423,9 @@ impl Render for MinimapWindow {
                 }
                 if let (Some(overlay), Some(here), Some(scale)) = (&slayer, here, scale) {
                     paint_slayer(window, center, radius as f64 - 1.0, scale, overlay, here);
+                }
+                if let (Some((overlay, _)), Some(here), Some(scale)) = (&trade, here, scale) {
+                    paint_traderun(window, center, radius as f64 - 1.0, scale, *overlay, here, trade_lane);
                 }
                 if let Some((x, y)) = marker {
                     paint_marker(window, point(c.x + px(x as f32), c.y + px(y as f32)));
@@ -437,6 +514,35 @@ fn paint_slayer(window: &mut Window, center: (f64, f64), radius: f64, scale: f64
     }
     for (t, spot) in &overlay.mobs {
         paint_mob(window, to_point(at(*spot)), color(*t));
+    }
+}
+
+/// The traderun drop-off: an amber crate (square, dark edge) on the
+/// minimap, or an amber rim arc toward it (its label is an element).
+fn paint_traderun(
+    window: &mut Window,
+    center: (f64, f64),
+    radius: f64,
+    scale: f64,
+    overlay: crate::core::traderun::Overlay,
+    here: (f64, f64),
+    lane: usize,
+) {
+    let color = rgb(TRADERUN_RGB);
+    match overlay {
+        crate::core::traderun::Overlay::Rim { angle, .. } => {
+            fill(window, &minimap::rim_arc(center, arc_radius(radius, lane), angle, ARC_SPAN, ARC_WIDTH + 1.0), color);
+        }
+        crate::core::traderun::Overlay::OnMap((x, z)) => {
+            let c = (center.0 + (x - here.0) * scale, center.1 - (z - here.1) * scale);
+            let square = [(c.0 - 5.0, c.1 - 5.0), (c.0 + 5.0, c.1 - 5.0), (c.0 + 5.0, c.1 + 5.0), (c.0 - 5.0, c.1 + 5.0)];
+            fill(window, &square, color);
+            let mut b = PathBuilder::stroke(px(1.5));
+            b.add_polygon(&square.iter().copied().map(to_point).collect::<Vec<_>>(), true);
+            if let Ok(path) = b.build() {
+                window.paint_path(path, rgba(0x000000c0));
+            }
+        }
     }
 }
 

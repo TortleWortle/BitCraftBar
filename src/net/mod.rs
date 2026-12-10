@@ -19,6 +19,7 @@ use crate::core::dungeons::Dungeon;
 use crate::core::placeables::OwnedPlaceables;
 use crate::core::prospecting::Prospect;
 use crate::core::slayer::{Interest, Picked, SlayerData};
+use crate::core::traderun::Dropoff;
 use crate::core::types::{
     CraftInfo, FoodBuffDesc, Gather, MarketCollect, PassiveCraft, PlayerSummary, Position, RawBuff,
     TradeOffer,
@@ -75,6 +76,8 @@ pub enum NetEvent {
     /// The picked monster kinds' dens and live mobs (all regions), on
     /// change (slayer window; empty unless this character's is on).
     Slayer(SlayerData),
+    /// Every traderun drop-off node (all regions, by id), on change.
+    Dropoffs(Vec<Dropoff>),
 }
 
 /// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
@@ -120,6 +123,8 @@ pub struct RelayPlayer {
     pub gather: Option<Gather>,
     /// The current prospecting search, with the next step's estimate.
     pub prospect: Option<Prospect>,
+    /// Traderun shipments carried (cargo ids).
+    pub shipments: Vec<i64>,
 }
 
 pub enum Outgoing {
@@ -319,6 +324,7 @@ async fn relay_hub(
     let mut sent_mates: Latch<Vec<String>> = Latch::default();
     let mut sent_fights: Latch<Vec<Fight>> = Latch::default();
     let mut sent_slayer: Latch<SlayerData> = Latch::default();
+    let mut sent_dropoffs: Latch<Vec<Dropoff>> = Latch::default();
     let mut loaded = false;
     loop {
         let mut data_changed = false;
@@ -416,6 +422,7 @@ async fn relay_hub(
                 dungeon: d.dungeon,
                 gather: d.gather.clone(),
                 prospect: d.prospect.clone(),
+                shipments: d.shipments.clone(),
             })
         });
         // Slayer: where the player is (rounded; the last overworld spot
@@ -487,6 +494,10 @@ async fn relay_hub(
         };
         if let Some(slayer) = sent_slayer.changed(slayer) {
             emit(NetEvent::Slayer(slayer));
+        }
+        // Drop-off nodes stay in their region.
+        if let Some(dropoffs) = sent_dropoffs.changed(merge_by(&data, |d| &d.dropoffs, |d| d.id.as_str())) {
+            emit(NetEvent::Dropoffs(dropoffs));
         }
         let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
         if let Some(descs) = Some(descs).filter(|d| !d.is_empty()).and_then(|d| sent_descs.changed(d)) {

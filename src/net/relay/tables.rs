@@ -754,3 +754,36 @@ table!(AbilityState, "ability_state", |c| AbilityState {
     action: c.get(2).filter(|a| tag(a) == Some(2)).and_then(|a| a.get(1)).and_then(int),
     ready_at: c.get(3).and_then(|cd| Some(field(cd, "timestamp", 0)?.as_f64()? / 1000.0 + field(cd, "cooldown", 1)?.as_f64()?)),
 });
+
+// ---- Traderunning ---------------------------------------------------------
+
+/// `inventory_state` = [entity_id, pockets, inventory_index, cargo_index,
+/// owner_entity_id, player_owner_entity_id]; pocket = [volume, contents
+/// (option of an item stack [item_id, quantity, item_type (sum: 0 Item,
+/// 1 Cargo), durability]), locked] (nested products may come as objects).
+/// Checked live: a player has 3 (toolbelt, backpack, wallet).
+pub(super) struct InventoryState {
+    pub owner: Option<String>,
+    /// Cargo ids in its pockets.
+    pub cargo: Vec<i64>,
+}
+table!(InventoryState, "inventory_state", |c| InventoryState {
+    owner: c.key(4),
+    cargo: c.get(1).and_then(Value::as_array).map(|pockets| pockets.iter().filter_map(pocket_cargo).collect()).unwrap_or_default(),
+});
+
+/// A pocket's cargo id (None: empty, or an item).
+fn pocket_cargo(pocket: &Value) -> Option<i64> {
+    let contents = field(pocket, "contents", 1)?;
+    // Option: `[0, stack]` / `{"some": stack}`.
+    let stack = match contents {
+        Value::Object(o) => o.get("some")?,
+        other => some(other)?,
+    };
+    let kind = field(stack, "item_type", 2)?;
+    let cargo = match kind {
+        Value::Object(o) => o.contains_key("cargo") || o.contains_key("Cargo"),
+        other => tag(other) == Some(1),
+    };
+    if cargo { field(stack, "item_id", 0).and_then(int) } else { None }
+}

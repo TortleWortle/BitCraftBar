@@ -110,6 +110,11 @@ pub struct AppState {
     /// last asked of the network (character, kinds).
     pub slayer_window: Option<crate::slayer_window::Handle>,
     slayer_sent: Option<(Option<String>, crate::core::slayer::Picked)>,
+    /// Traderun windows (`crate::traderun_window`), one per character
+    /// carrying a shipment, and the contracts whose window the user closed
+    /// (user id → contract key): not reopened for that contract.
+    pub traderun_windows: HashMap<String, crate::traderun_window::Handle>,
+    pub traderun_dismissed: HashMap<String, (i64, i64)>,
     /// "Add character" search open in the main window.
     pub picking: bool,
     pub query: String,
@@ -172,6 +177,8 @@ impl AppState {
             minimap_attempt: 0,
             slayer_window: None,
             slayer_sent: None,
+            traderun_windows: HashMap::new(),
+            traderun_dismissed: HashMap::new(),
             picking: false,
             query: String::new(),
             results: Vec::new(),
@@ -202,6 +209,7 @@ impl AppState {
         windows.extend(self.cast_window.map(AnyWindowHandle::from));
         windows.extend(self.minimap_window.as_ref().map(|&(_, h)| AnyWindowHandle::from(h)));
         windows.extend(self.slayer_window.map(AnyWindowHandle::from));
+        windows.extend(self.traderun_windows.values().map(|&h| AnyWindowHandle::from(h)));
         windows
     }
 

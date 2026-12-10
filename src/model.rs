@@ -74,6 +74,9 @@ pub enum AlertKind {
     /// sound, when that section's notifications are on
     /// (`Settings::notifies`; the speaker on its card).
     Section(Category),
+    /// A traderun contract is ending / expired: shown when
+    /// `Settings::traderun_alerts` is on.
+    Traderun,
 }
 
 impl AlertKind {
@@ -86,6 +89,7 @@ impl AlertKind {
             AlertKind::EscapedFish(reward) => settings.escaped_fish.enabled(*reward),
             AlertKind::Drop(kind) => settings.drops.enabled(*kind),
             AlertKind::Section(section) => settings.notifies(*section),
+            AlertKind::Traderun => settings.traderun_alerts,
         };
         let sound_on = match (self, sound) {
             (_, None) => false,
@@ -167,6 +171,11 @@ pub struct Model {
     /// Slayer window: the picked monster kinds' dens and live mobs (only
     /// for the character the window follows).
     pub slayer: crate::core::slayer::SlayerData,
+    /// Traderun: shipments carried (cargo ids), every drop-off node, and
+    /// the contract ending / expired alerts.
+    shipments: Vec<i64>,
+    pub dropoffs: Vec<crate::core::traderun::Dropoff>,
+    contract_cue: crate::core::traderun::ContractCue,
     /// Relay only (`health_state`, max = stats value 0).
     pub health: Option<f64>,
     pub max_health: Option<f64>,
@@ -233,6 +242,9 @@ impl Model {
             market: Vec::new(),
             dps: Default::default(),
             slayer: Default::default(),
+            shipments: Vec::new(),
+            dropoffs: Vec::new(),
+            contract_cue: Default::default(),
             claim_mates: Default::default(),
             dungeon: DungeonRun::default(),
             health: None,
@@ -312,6 +324,40 @@ impl Model {
         let gather_at = self.gather.as_ref().map(|g| g.last_hit_at);
         let craft_at = self.crafts.last_worked.as_ref().and_then(|c| c.worked_at);
         [gather_at, craft_at].into_iter().flatten().all(|t| p.pinged_at >= t).then_some(p)
+    }
+
+    /// Traderun contracts: the shipments carried, soonest ending first
+    /// (whatever the online status: the contract runs offline too).
+    pub fn contracts(&self) -> Vec<crate::core::traderun::Contract> {
+        crate::core::traderun::Contract::carried(&self.shipments, self.buffs.as_deref().unwrap_or(&[]))
+    }
+
+    /// The contract the traderun window and the minimap follow, while
+    /// online.
+    pub fn traderun(&self) -> Option<crate::core::traderun::Contract> {
+        self.contracts().into_iter().next().filter(|_| !self.is_offline)
+    }
+
+    /// "Contract ending" / "Contract expired" (user request with the
+    /// tracker; setting `traderun_alerts`).
+    fn check_contracts(&mut self) {
+        use crate::core::traderun::Cue;
+        let contracts = self.contracts();
+        for (c, cue) in self.contract_cue.update(&contracts, self.now) {
+            let (title, body) = match cue {
+                Cue::Ending => (
+                    "Contract ending",
+                    format!(
+                        "{} shipment: {} left to deliver it at {}",
+                        c.route.from,
+                        duration_string(c.left(self.now).unwrap_or(0.0)),
+                        c.route.to
+                    ),
+                ),
+                Cue::Expired => ("Contract expired", format!("{} shipment: the contract ran out", c.route.from)),
+            };
+            self.alert(title, body, AlertKind::Traderun, None);
+        }
     }
 
     /// Last overworld position in small tiles.
@@ -394,6 +440,7 @@ impl Model {
                 }
                 self.gather = player.as_ref().and_then(|p| p.gather.clone());
                 self.prospect = player.as_ref().and_then(|p| p.prospect.clone());
+                self.shipments = player.as_ref().map(|p| p.shipments.clone()).unwrap_or_default();
                 if let Some(p) = self.prospect.as_mut() {
                     prospecting::keep_located(p, &mut self.located_ping);
                 }
@@ -442,6 +489,7 @@ impl Model {
                 }
             }
             NetEvent::Slayer(data) => self.slayer = data,
+            NetEvent::Dropoffs(list) => self.dropoffs = list,
             NetEvent::RelayBuffs(buffs) => {
                 self.buffs = Some(buffs);
                 self.update_food();
@@ -451,6 +499,7 @@ impl Model {
                 self.update_food();
             }
         }
+        self.check_contracts();
         self.collect_notifications();
         self.update_loading();
         self.evaluate();
@@ -466,6 +515,7 @@ impl Model {
         let lures = self.drops.tick(self.now);
         self.notify_drops(lures);
         self.check_dungeons_due();
+        self.check_contracts();
         self.collect_notifications();
         self.update_loading();
         self.evaluate();

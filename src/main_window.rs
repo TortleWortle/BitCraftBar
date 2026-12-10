@@ -61,6 +61,7 @@ enum Page {
     General,
     Accounts,
     Prospecting,
+    Traderun,
     Dungeons,
     Mining,
     Forestry,
@@ -70,10 +71,11 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::General,
         Page::Accounts,
         Page::Prospecting,
+        Page::Traderun,
         Page::Dungeons,
         Page::Mining,
         Page::Forestry,
@@ -87,6 +89,7 @@ impl Page {
             Page::General => "General",
             Page::Accounts => "Accounts",
             Page::Prospecting => "Prospecting",
+            Page::Traderun => "Traderun",
             Page::Dungeons => "Dungeons",
             Page::Mining => "Mining",
             Page::Forestry => "Forestry",
@@ -1041,6 +1044,47 @@ impl MainWindow {
         ]
     }
 
+    // ---- Traderun ----
+
+    /// Traderunning (user request): the contract tracker window, which
+    /// opens by itself while a shipment is carried (optional, user
+    /// request), the minimap's drop-off indicator, and the contract
+    /// alerts.
+    fn traderun_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
+        let settings = &state.settings;
+        vec![
+            page_title("Traderun").into_any_element(),
+            group("Display")
+                .child(self.toggle_with_note(
+                    "traderun-window",
+                    "Open the contract tracker when carrying a shipment",
+                    "Route, time left on the contract, and an arrow to the nearest drop-off that takes the shipment.",
+                    settings.traderun_window,
+                    theme,
+                    |s, v| s.traderun_window = v,
+                ))
+                .child(self.toggle_with_note(
+                    "traderun-minimap",
+                    "Point to the drop-off on the minimap overlay",
+                    "Set the Minimap to Locked in the game's settings, and calibrate the overlay in the tracker window.",
+                    settings.traderun_minimap,
+                    theme,
+                    |s, v| s.traderun_minimap = v,
+                ))
+                .into_any_element(),
+            separator(theme).into_any_element(),
+            group("Notifications")
+                .child(self.toggle(
+                    "traderun-alerts",
+                    "Contract ending (10 minutes left) and expired",
+                    settings.traderun_alerts,
+                    theme,
+                    |s, v| s.traderun_alerts = v,
+                ))
+                .into_any_element(),
+        ]
+    }
+
     // ---- Dungeons ----
 
     /// Nearby dungeons (user request): how far "nearby" is, for the
@@ -1634,6 +1678,7 @@ impl Render for MainWindow {
                 &[DropKind::AnimalLure],
             ),
             Page::Slayer => self.slayer_page(state, theme),
+            Page::Traderun => self.traderun_page(state, theme),
         };
 
         div()
