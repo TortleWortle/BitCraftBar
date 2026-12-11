@@ -1,6 +1,6 @@
 [package]
 name = "bitcraft-tracker"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "Tray app showing the status of a BitCraft character. Rust/GPUI port of the macOS BitCraftTrackerBar."
 license = "MIT"
