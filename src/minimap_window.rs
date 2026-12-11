@@ -17,6 +17,13 @@
 //! minimap, else an amber rim arc toward it with its distance and the
 //! biome it's in (`core::traderun::Contract::overlay`; any region, no max
 //! range: it's where the shipment goes).
+//! And paved roads and river platforms (user request: "show paved roads
+//! and river platforms on the minimap", platforms told apart): light
+//! stone tiles for roads, blue large tiles for platforms, under every
+//! other layer; from the shared terrain cache (`route_planner::
+//! roads_fetch` downloads it). Its own setting and the small minimap
+//! window (`crate::minimap_controls`) open the overlay for the first
+//! character online.
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Entity, MouseButton, PathBuilder, Pixels, Point, Render, Rgba, Subscription,
@@ -60,7 +67,9 @@ fn frame(center: Point<Pixels>, radius: f32) -> Bounds<Pixels> {
 
 /// Open / close the overlay: for the first character that's prospecting
 /// (setting on), else the first carrying a traderun shipment (setting
-/// on), else the slayer window's character (window on, kinds picked).
+/// on), else the slayer window's character (window on, kinds picked),
+/// else (roads on, or the minimap window open) the first character
+/// online, else the first.
 pub fn sync(state: &Entity<AppState>, cx: &mut App) {
     let (wanted, open) = {
         let s = state.read(cx);
@@ -75,7 +84,10 @@ pub fn sync(state: &Entity<AppState>, cx: &mut App) {
             .then(|| s.characters.iter().find(|m| m.traderun().is_some()).map(|m| m.user_id.clone()))
             .flatten();
         let slayer = s.settings.slayer_active().then(|| s.slayer_character().map(|m| m.user_id.clone())).flatten();
-        (prospecting.or(traderun).or(slayer), s.minimap_window.as_ref().map(|(id, _)| id.clone()))
+        let general = (s.settings.minimap_roads || s.settings.minimap_controls)
+            .then(|| s.characters.iter().find(|m| !m.is_offline).or(s.characters.first()).map(|m| m.user_id.clone()))
+            .flatten();
+        (prospecting.or(traderun).or(slayer).or(general), s.minimap_window.as_ref().map(|(id, _)| id.clone()))
     };
     if wanted == open {
         return;
@@ -366,6 +378,15 @@ impl Render for MinimapWindow {
             _ => {}
         }
         let calibration = state.minimap_calibration.clone().filter(|c| c.user_id == self.user_id);
+        // The roads layer: setting on, outside, calibrated.
+        let roads: Option<(Vec<(i32, i32)>, Vec<(f64, f64)>)> = (state.settings.minimap_roads && m.is_outside())
+            .then(|| {
+                let here = here?;
+                let reach = (radius as f64 - 1.0) / scale?;
+                let chunks = crate::core::route::chunks_around(here, reach);
+                Some(state.planner.cache.roads_near(&chunks, here, reach + 2.0))
+            })
+            .flatten();
 
         let hint = |text: &str| {
             div()
@@ -381,7 +402,7 @@ impl Render for MinimapWindow {
             (Some(c), _, _) if c.click.is_some() => Some("Walking there…"),
             (Some(c), _, _) if c.failed => Some("Didn't match: click it again"),
             (Some(_), _, _) => Some("Click the circle, walk there"),
-            (None, false, None) => Some("Calibrate in the prospecting, traderun or slayer window"),
+            (None, false, None) => Some("Calibrate it: Settings › Minimap"),
             _ => None,
         };
         // The marks' names in small text under them (user request: "write
@@ -430,6 +451,9 @@ impl Render for MinimapWindow {
                 let center = (f64::from(f32::from(c.x)), f64::from(f32::from(c.y)));
                 if unlocked {
                     paint_outline(window, c, radius);
+                }
+                if let (Some((paved, platforms)), Some(here), Some(scale)) = (&roads, here, scale) {
+                    paint_roads(window, center, radius as f64 - 1.0, scale, paved, platforms, here);
                 }
                 if let (Some(p), Some(here), Some(scale)) = (&p, here, scale) {
                     paint_search(window, center, radius as f64 - 1.0, scale, p, here);
@@ -530,6 +554,65 @@ fn paint_slayer(window: &mut Window, center: (f64, f64), radius: f64, scale: f64
     }
     for (t, spot) in &overlay.mobs {
         paint_mob(window, to_point(at(*spot)), color(*t));
+    }
+}
+
+/// Roads: light stone.
+const ROAD_RGB: u32 = 0xe9dcc0;
+/// River platforms: blue, so they stand apart from roads.
+const PLATFORM_RGB: u32 = 0x3fa9ff;
+
+/// The roads layer, north up, the player at the center: every paved small
+/// tile as a light square on a dark edge (adjacent ones join into a road),
+/// then each river platform's large tile as a blue hexagon with a white
+/// edge. Inside the circle only.
+fn paint_roads(
+    window: &mut Window,
+    center: (f64, f64),
+    radius: f64,
+    scale: f64,
+    paved: &[(i32, i32)],
+    platforms: &[(f64, f64)],
+    here: (f64, f64),
+) {
+    let at = |(x, z): (f64, f64)| (center.0 + (x - here.0) * scale, center.1 - (z - here.1) * scale);
+    let inside = |p: (f64, f64), margin: f64| (p.0 - center.0).hypot(p.1 - center.1) <= radius - margin;
+    // A tile at least 2px, so roads show at any zoom.
+    let side = (scale * 1.15).max(2.0);
+    let tiles: Vec<(f64, f64)> =
+        paved.iter().map(|&(x, z)| at((x as f64 + 0.5, z as f64 + 0.5))).filter(|&p| inside(p, side)).collect();
+    let square = |p: (f64, f64), half: f64| {
+        Bounds::centered_at(to_point(p), size(px((2.0 * half) as f32), px((2.0 * half) as f32)))
+    };
+    for &p in &tiles {
+        window.paint_quad(gpui::fill(square(p, side / 2.0 + 1.0), rgba(0x00000070)));
+    }
+    let mut road = rgb(ROAD_RGB);
+    road.a = 0.9;
+    for &p in &tiles {
+        window.paint_quad(gpui::fill(square(p, side / 2.0), road));
+    }
+    // A large tile is 3 small tiles across; pointy-top hexagon.
+    let r = (1.75 * scale).max(4.0);
+    let mut blue = rgb(PLATFORM_RGB);
+    blue.a = 0.9;
+    for &spot in platforms {
+        let c = at(spot);
+        if !inside(c, r) {
+            continue;
+        }
+        let hex: Vec<(f64, f64)> = (0..6)
+            .map(|i| {
+                let a = std::f64::consts::FRAC_PI_6 + std::f64::consts::FRAC_PI_3 * i as f64;
+                (c.0 + r * a.cos(), c.1 + r * a.sin())
+            })
+            .collect();
+        fill(window, &hex, blue);
+        let mut b = PathBuilder::stroke(px(1.0));
+        b.add_polygon(&hex.iter().copied().map(to_point).collect::<Vec<_>>(), true);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, rgba(0xffffffd0));
+        }
     }
 }
 

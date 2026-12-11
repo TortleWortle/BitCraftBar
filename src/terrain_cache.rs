@@ -1,4 +1,5 @@
-//! Downloaded terrain for traderun routes, kept on disk for a day (user
+//! Downloaded terrain for traderun routes and the minimap's roads layer
+//! (one cache for both, user request), kept on disk for a day (user
 //! request: "the terrain can likely be cached for a day or so, make a
 //! 'clear terrain cache' to clear it"). `<config dir>/bitcraft-tracker/
 //! terrain_cache.json`: per chunk its cells and paved tiles, per region
@@ -108,6 +109,27 @@ impl TerrainCache {
         }
     }
 
+    /// The minimap's roads layer: paved small tiles (offset) of the cached
+    /// chunks among these within `reach` of `at`, and river platform
+    /// centers (snapped to their large tile, as routes see them) within it.
+    pub fn roads_near(&self, chunks: &[u64], at: (f64, f64), reach: f64) -> (Vec<(i32, i32)>, Vec<(f64, f64)>) {
+        let near = |(x, z): (f64, f64)| (x - at.0).hypot(z - at.1) <= reach;
+        let paved = chunks
+            .iter()
+            .filter_map(|i| self.chunks.get(i))
+            .flat_map(|c| c.paved.iter().copied())
+            .filter(|&(x, z)| near((x as f64 + 0.5, z as f64 + 0.5)))
+            .collect();
+        let platforms = self
+            .platforms
+            .values()
+            .flat_map(|p| p.centers.iter().copied())
+            .map(|(x, z)| crate::core::route::cell_center(crate::core::route::cell_of(x, z)))
+            .filter(|&p| near(p))
+            .collect();
+        (paved, platforms)
+    }
+
     /// The terrain of these chunks (those cached), with every cached
     /// region's river platforms.
     pub fn terrain(&self, chunks: &[u64]) -> Terrain {
@@ -146,6 +168,12 @@ mod tests {
         // asked again.
         assert_eq!(cache.missing(&[5, 6, 7], 1000.0 + MAX_AGE), vec![5, 6, 7]);
         assert_eq!(cache.terrain(&[5]).chunks.len(), 1);
+        // Roads near (2, 2): the paved tile; the platform's large tile
+        // center is (4.5, 3).
+        let (paved, platforms) = cache.roads_near(&[5, 6], (2.0, 2.0), 3.0);
+        assert_eq!(paved, vec![(1, 1)]);
+        assert_eq!(platforms, vec![(4.5, 3.0)]);
+        assert!(cache.roads_near(&[5], (50.0, 50.0), 3.0).0.is_empty());
         cache.expire(1000.0 + MAX_AGE);
         assert_eq!(cache.len(), 0);
     }

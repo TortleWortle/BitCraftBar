@@ -1,6 +1,8 @@
 //! Traderun routes (see `core::route`): when to download terrain and
 //! (re)plan, per character carrying a shipment. Run on the 1s tick and
-//! when terrain arrives; planning runs on a background thread.
+//! when terrain arrives; planning runs on a background thread. Also the
+//! minimap's roads layer: terrain around the overlay's character, from
+//! the same cache (one download at a time, routes first).
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +21,9 @@ const NEAR_PARTIAL_END: f64 = 400.0;
 const RETRY_AFTER_MOVING: f64 = 50.0;
 /// Chunks asked for in one download.
 const FETCH_MAX: usize = 300;
+/// The roads layer downloads this much further than the minimap shows
+/// (small tiles, one chunk), so walking doesn't run into missing roads.
+const ROADS_AHEAD: f64 = 96.0;
 
 /// What a route was planned for: a new one is planned when this changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +53,9 @@ pub enum RouteStatus<'a> {
 pub struct Planner {
     pub cache: TerrainCache,
     fetching: bool,
+    /// The download running is for a route: when it arrives, routes are
+    /// planned again (not for the roads layer's downloads).
+    fetching_for_route: bool,
     planning: HashSet<String>,
     /// Per character: the route last planned.
     planned: HashMap<String, Planned>,
@@ -61,6 +69,7 @@ impl Planner {
         Planner {
             cache: TerrainCache::load(crate::core::types::now()),
             fetching: false,
+            fetching_for_route: false,
             planning: HashSet::new(),
             planned: HashMap::new(),
             wanted: HashMap::new(),
@@ -97,7 +106,9 @@ impl Planner {
         self.cache.add(fetched, crate::core::types::now());
         self.cache.save();
         // Routes planned while terrain was missing get planned again.
-        self.planned.clear();
+        if std::mem::take(&mut self.fetching_for_route) {
+            self.planned.clear();
+        }
     }
 }
 
@@ -110,6 +121,30 @@ fn reach(state: &AppState) -> f64 {
         (Some(scale), None) if scale > 0.0 => 147.0 / scale,
         _ => DEFAULT_REACH,
     }
+}
+
+/// The roads layer's reach around the player (small tiles): the
+/// calibrated minimap's radius; None until calibrated (nothing drawn).
+pub fn roads_reach(state: &AppState) -> Option<f64> {
+    let s = &state.settings;
+    let scale = s.minimap_scale.filter(|&v| v > 0.0)?;
+    Some(s.minimap_radius.unwrap_or(147.0) as f64 / scale)
+}
+
+/// Terrain to download for the minimap's roads layer: the chunks around
+/// the overlay's character not cached yet (setting on, outside,
+/// calibrated).
+fn roads_fetch(state: &AppState, now: f64) -> Option<(Vec<i64>, Vec<u64>)> {
+    if !state.settings.minimap_roads {
+        return None;
+    }
+    let (user, _) = state.minimap_window.as_ref()?;
+    let m = state.character(user).filter(|m| m.is_outside())?;
+    let here = m.overworld_tiles()?;
+    let chunks = route::chunks_around(here, roads_reach(state)? + ROADS_AHEAD);
+    let region = m.region?;
+    let missing = state.planner.cache.missing(&chunks, now);
+    (!missing.is_empty()).then(|| (vec![region], missing.into_iter().take(FETCH_MAX).collect()))
 }
 
 pub fn sync(state: &mut AppState, cx: &mut Context<AppState>) {
@@ -165,8 +200,13 @@ pub fn sync(state: &mut AppState, cx: &mut Context<AppState>) {
         jobs.push((user, key, p.cache.terrain(&chunks), here, dropoff.at));
     }
     state.planner.wanted.retain(|u, _| wanted_now.contains(u));
+    let for_route = fetch.is_some();
+    if fetch.is_none() && !state.planner.fetching {
+        fetch = roads_fetch(state, now);
+    }
     if let Some((prefer, chunks)) = fetch {
         state.planner.fetching = true;
+        state.planner.fetching_for_route = for_route;
         state.send(Command::FetchTerrain { prefer, chunks });
     }
     for (user, key, terrain, from, to) in jobs {

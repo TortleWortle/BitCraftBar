@@ -7,14 +7,20 @@ click-through window over the game's minimap circle (top right). It
 assumes the minimap is locked **north up** in the game (the user does
 this; the relay has no camera rotation). Off by default.
 - **Whose**: the first prospecting character; else the first carrying a
-  shipment (Traderun); else the slayer character.
+  shipment (Traderun); else the slayer character; else, with roads on or
+  the calibration window open, the first character online.
+- **Minimap page** (main window sidebar; user request): *Calibration
+  window* (off by default) and *Show roads on minimap* (off by default),
+  plus the shared terrain cache's *Clear terrain cache*.
 - **Prospecting layer**: the band clipped to the circle
   (`minimap::clip_to_circle`), the find radius ring, the estimate dot, a
   dashed line, and a purple pointer on the rim when the estimate is off
   the minimap. Found steps and past search starts were drawn once and
   removed at the user's request.
-- **Placement**: controls live in the prospecting, slayer and traderun
-  windows (`prospect_window::minimap_controls`). The label goes on its
+- **Placement**: controls live in the small **calibration window**
+  (`src/minimap_controls.rs`, 240px, ✕ turns the setting off, position
+  saved) and in the prospecting, slayer and traderun windows
+  (`prospect_window::minimap_controls`). The label goes on its
   own line with the buttons wrapping under it; on one line they were
   clipped.
   - **Move** (circle + center cross; drag it) / **Lock**; **− / +**
@@ -41,6 +47,19 @@ this; the relay has no camera rotation). Off by default.
     the next step (~3.3 tiles).
   - Until calibrated, the overlay says so and the controls' label is
     orange.
+- **Roads layer** (`minimap_window::paint_roads`, under every other
+  layer; outside and calibrated only):
+  - Paved small tiles as light stone squares on a dark edge (at least
+    2px, so roads show at any zoom); river platforms as a **blue
+    hexagon** over their large tile with a white edge, so they stand
+    apart from roads. Only the platform's center tile is known (as for
+    routes), so a big platform shows as one hexagon.
+  - Terrain comes from the cache shared with traderun routes
+    (`terrain_cache`, kept 24h). `route_planner::roads_fetch` downloads
+    the chunks within the minimap's reach + 96 tiles (`ROADS_AHEAD`)
+    around the overlay's character, after any route download (one at a
+    time). Its downloads don't make routes plan again.
+  - Not seen on screen yet.
 - **No window shadow**: macOS `setHasShadow(false)`. Windows 11's DWM
   shadow, rounding and border showed as a dark square around the
   transparent window, so `platform::no_shadow` disables them

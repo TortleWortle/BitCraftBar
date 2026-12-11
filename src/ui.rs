@@ -106,6 +106,8 @@ pub struct AppState {
     /// try puts it somewhere else).
     pub minimap_calibration: Option<crate::core::minimap::Calibration>,
     pub minimap_attempt: u32,
+    /// The small minimap window (`crate::minimap_controls`).
+    pub minimap_controls_window: Option<crate::minimap_controls::Handle>,
     /// The slayer window (`crate::slayer_window`), and the slayer lookups
     /// last asked of the network (character, kinds).
     pub slayer_window: Option<crate::slayer_window::Handle>,
@@ -177,6 +179,7 @@ impl AppState {
             minimap_unlocked: false,
             minimap_calibration: None,
             minimap_attempt: 0,
+            minimap_controls_window: None,
             slayer_window: None,
             slayer_sent: None,
             traderun_windows: HashMap::new(),
@@ -212,6 +215,7 @@ impl AppState {
         windows.extend(self.cast_window.map(AnyWindowHandle::from));
         windows.extend(self.minimap_window.as_ref().map(|&(_, h)| AnyWindowHandle::from(h)));
         windows.extend(self.slayer_window.map(AnyWindowHandle::from));
+        windows.extend(self.minimap_controls_window.map(AnyWindowHandle::from));
         windows.extend(self.traderun_windows.values().map(|&h| AnyWindowHandle::from(h)));
         windows
     }

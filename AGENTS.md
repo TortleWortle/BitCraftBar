@@ -26,7 +26,8 @@ relay facts and unverified points behind that code.
 - `docs/prospecting.md`: step estimate, prospecting window and map,
   search timer, sound cues. (`core/prospecting.rs`, `prospect_window.rs`)
 - `docs/minimap.md`: the overlay over the game's minimap, placement,
-  scale calibration. (`minimap_window.rs`, `core/minimap.rs`)
+  scale calibration, calibration window, roads layer.
+  (`minimap_window.rs`, `minimap_controls.rs`, `core/minimap.rs`)
 - `docs/slayer.md`: monster kinds, dens, slayer window, minimap layer.
 - `docs/traderun.md`: shipments, contract tracker, route planner,
   terrain, traderun alerts.
@@ -200,10 +201,12 @@ src/ui.rs            AppState (characters, settings, tray, popup, search,
                      flush) + popup Panel
 src/main_window.rs   main window pages, character cards, search
 src/overlay.rs       shared overlay window code (see below)
-src/floating.rs, prospect_window.rs, minimap_window.rs, dps_window.rs,
-cast_window.rs, slayer_window.rs, traderun_window.rs   overlay windows
-src/route_planner.rs traderun routes: terrain fetch + planning (background)
-src/terrain_cache.rs terrain on disk (24h)
+src/floating.rs, prospect_window.rs, minimap_window.rs, minimap_controls.rs,
+dps_window.rs, cast_window.rs, slayer_window.rs, traderun_window.rs
+                     overlay windows
+src/route_planner.rs traderun routes: terrain fetch + planning (background);
+                     also the minimap roads' terrain fetch
+src/terrain_cache.rs terrain on disk (24h), shared by routes and roads
 src/model.rs         one character: events → trackers, loading/offline,
                      status, alerts, label text
 src/platform.rs      native bits GPUI lacks (AppKit / Win32)
@@ -282,8 +285,8 @@ src/tray.rs, notifier.rs, sound.rs, settings.rs, assets.rs (embedded SVGs)
   copies, and fixes had to be repeated.
 - **Overlays only while the game is in front** (`overlays_with_game`, on
   by default):
-  - Prospecting, minimap, slayer, traderun, DPS and cast bar
-    (`overlay::Shown::WithGame`) hide while another app is in front.
+  - Prospecting, minimap (and its calibration window), slayer, traderun,
+    DPS and cast bar (`overlay::Shown::WithGame`) hide while another app is in front.
     Floating windows always show (`Shown::Always`, the user's choice).
   - This app in front counts as the game, so settings and calibration
     still see them.

@@ -84,6 +84,17 @@ pub struct Settings {
     /// redo after zooming).
     #[serde(default)]
     pub minimap_scale: Option<f64>,
+    /// The small minimap window (Move / size / Calibrate; user request:
+    /// "a small calibration window toggle"), default off, and where it was
+    /// moved to.
+    #[serde(default)]
+    pub minimap_controls: bool,
+    #[serde(default)]
+    pub minimap_controls_origin: Option<(f32, f32)>,
+    /// Paved roads and river platforms on the minimap overlay (user
+    /// request; default off; terrain from the shared terrain cache).
+    #[serde(default)]
+    pub minimap_roads: bool,
     /// DPS meter window while in a dungeon (user request; default off).
     #[serde(default)]
     pub dps_meter: bool,
@@ -442,6 +453,9 @@ impl Default for Settings {
             minimap_center: None,
             minimap_radius: None,
             minimap_scale: None,
+            minimap_controls: false,
+            minimap_controls_origin: None,
+            minimap_roads: false,
             dps_meter: false,
             dps_claim_only: false,
             dps_show_threat: false,

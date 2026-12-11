@@ -101,8 +101,9 @@ balanced / fewest clicks.
   (one join per type). Not a subscription.
 - **Cache** (`terrain_cache::TerrainCache`,
   `<config dir>/bitcraft-tracker/terrain_cache.json`): kept **24h**
-  (`MAX_AGE`). Chunks no region had are asked again after an hour.
-  *Clear terrain cache* is on the Traderun page.
+  (`MAX_AGE`), shared with the minimap's roads layer
+  (`docs/minimap.md`). Chunks no region had are asked again after an
+  hour. *Clear terrain cache* is on the Traderun and Minimap pages.
 - **Shown in the tracker**: "On Equous (I)" / "On foot", the mode
   toggle, "≈ 4m 55s · 13 clicks · 20% road", "Next click: 85 NE", then
   "Swims ~36 tiles" / "No swimming" / "⚠ can't cross: ~15 tiles of deep

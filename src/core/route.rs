@@ -511,6 +511,28 @@ pub fn plan_goal(from: (f64, f64), to: (f64, f64)) -> ((f64, f64), bool) {
     ((from.0 + dx * f, from.1 + dz * f), true)
 }
 
+/// The terrain chunks within `reach` small tiles of `at` (the square
+/// around it), nearest first: the minimap's roads layer.
+pub fn chunks_around(at: (f64, f64), reach: f64) -> Vec<u64> {
+    // Large offset coordinates (≈ small / 3).
+    let (cx, cz) = (at.0 / 3.0, at.1 / 3.0);
+    let r = reach / 3.0 + 1.0;
+    let range = |c: f64| {
+        let lo = ((c - r) / CHUNK as f64).floor().max(0.0) as i64;
+        let hi = ((c + r) / CHUNK as f64).floor().max(0.0) as i64;
+        lo..=hi
+    };
+    let mut out = Vec::new();
+    for z in range(cz) {
+        for x in range(cx) {
+            let center = ((x as f64 + 0.5) * CHUNK as f64, (z as f64 + 0.5) * CHUNK as f64);
+            out.push(((center.0 - cx).hypot(center.1 - cz), z as u64 * 1000 + x as u64 + 1));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, i)| i).collect()
+}
+
 /// The terrain chunks a route from → to needs (the strip `CORRIDOR`
 /// wide around the line), nearest the start first.
 pub fn chunks_for(from: (f64, f64), to: (f64, f64)) -> Vec<u64> {
@@ -750,6 +772,18 @@ mod tests {
         // Large (33, 33) is chunk (1, 1), large (133, 33) chunk (4, 1).
         assert!(chunks.contains(&1002) && chunks.contains(&1005), "{chunks:?}");
         assert_eq!(chunks[0], 1002);
+    }
+
+    #[test]
+    fn chunks_around_a_spot() {
+        // Small (150, 150) = large (50, 50): chunk (1, 1); 60 small tiles
+        // (21 large) reach chunks 0..=2 both ways.
+        let chunks = chunks_around((150.0, 150.0), 60.0);
+        assert_eq!(chunks.len(), 9, "{chunks:?}");
+        assert_eq!(chunks[0], 1002);
+        assert!(chunks.contains(&1) && chunks.contains(&2003));
+        // Near the map's corner: nothing below 0.
+        assert_eq!(chunks_around((3.0, 3.0), 10.0), vec![1]);
     }
 
     #[test]

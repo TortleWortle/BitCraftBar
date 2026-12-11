@@ -60,6 +60,7 @@ const PROFESSION_TRACKERS: &[(&str, &[Category])] = &[
 enum Page {
     General,
     Accounts,
+    Minimap,
     Prospecting,
     Traderun,
     Dungeons,
@@ -71,9 +72,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 10] = [
+    const ALL: [Page; 11] = [
         Page::General,
         Page::Accounts,
+        Page::Minimap,
         Page::Prospecting,
         Page::Traderun,
         Page::Dungeons,
@@ -88,6 +90,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Accounts => "Accounts",
+            Page::Minimap => "Minimap",
             Page::Prospecting => "Prospecting",
             Page::Traderun => "Traderun",
             Page::Dungeons => "Dungeons",
@@ -1126,14 +1129,6 @@ impl MainWindow {
                 )
             })
             .collect();
-        let cached = state.planner.cache.len();
-        let st = self.state.clone();
-        let clear = small_button("clear-terrain", "Clear terrain cache", theme).on_click(move |_, _, cx: &mut App| {
-            st.update(cx, |s, cx| {
-                s.planner.clear();
-                cx.notify();
-            })
-        });
         group("Route")
             .child(self.toggle_with_note(
                 "traderun-route",
@@ -1144,19 +1139,68 @@ impl MainWindow {
                 |s, v| s.traderun_route = v,
             ))
             .child(setting_row("Optimize for", 4.0, modes, None, theme))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.secondary)
-                    .child(clear)
-                    .child(format!(
-                        "{cached} terrain chunk{} cached (kept for a day)",
-                        if cached == 1 { "" } else { "s" }
-                    )),
-            )
+            .child(self.terrain_cache_row("clear-terrain", state, theme))
+    }
+
+    /// The terrain cache shared by traderun routes and the minimap's
+    /// roads: how much is cached, and "Clear terrain cache" (user
+    /// request; on both pages).
+    fn terrain_cache_row(&self, id: &'static str, state: &AppState, theme: Theme) -> gpui::Div {
+        let cached = state.planner.cache.len();
+        let st = self.state.clone();
+        let clear = small_button(id, "Clear terrain cache", theme).on_click(move |_, _, cx: &mut App| {
+            st.update(cx, |s, cx| {
+                s.planner.clear();
+                cx.notify();
+            })
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.secondary)
+            .child(clear)
+            .child(format!("{cached} terrain chunk{} cached (kept for a day)", if cached == 1 { "" } else { "s" }))
+    }
+
+    // ---- Minimap ----
+
+    /// The minimap overlay on its own (user request): the small window to
+    /// place and calibrate it, the roads layer, and the terrain cache
+    /// (shared with traderun routes).
+    fn minimap_page(&self, state: &AppState, theme: Theme) -> Vec<gpui::AnyElement> {
+        let settings = &state.settings;
+        let calibrated = match settings.minimap_scale {
+            Some(scale) => format!("Calibrated: {scale:.2} px per tile."),
+            None => "Not calibrated yet.".to_string(),
+        };
+        vec![
+            page_title("Minimap").into_any_element(),
+            group("Overlay")
+                .child(self.toggle_with_note(
+                    "minimap-controls",
+                    "Calibration window",
+                    "A small window to move the overlay onto the game's minimap and calibrate its scale (redo after zooming). Set the Minimap to Locked in the game's settings.",
+                    settings.minimap_controls,
+                    theme,
+                    |s, v| s.minimap_controls = v,
+                ))
+                .child(div().ml(px(22.0)).text_xs().text_color(theme.secondary).child(calibrated))
+                .child(self.toggle_with_note(
+                    "minimap-roads",
+                    "Show roads on minimap",
+                    "Paved roads in light stone, river platforms in blue. Outside only; needs the overlay calibrated.",
+                    settings.minimap_roads,
+                    theme,
+                    |s, v| s.minimap_roads = v,
+                ))
+                .into_any_element(),
+            separator(theme).into_any_element(),
+            group("Terrain")
+                .child(self.terrain_cache_row("clear-terrain-minimap", state, theme))
+                .into_any_element(),
+        ]
     }
 
     // ---- Dungeons ----
@@ -1724,6 +1768,7 @@ impl Render for MainWindow {
         let body = match self.page {
             Page::General => self.general_page(state, theme),
             Page::Accounts => self.accounts_page(state, theme, cx),
+            Page::Minimap => self.minimap_page(state, theme),
             Page::Prospecting => self.prospecting_page(state, theme),
             Page::Dungeons => self.dungeons_page(state, theme),
             Page::Mining => self.drops_page(

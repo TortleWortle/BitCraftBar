@@ -125,8 +125,8 @@ a count (`Grain T1 ×6`), most urgent first.
 
 `src/main_window.rs`, 680×760, titled and resizable, laid out after the
 user's canvas design "Main window (settings) · 680 V2".
-- **Sidebar** (160px): General, Accounts, Prospecting, Traderun,
-  Dungeons, Mining, Forestry, Fishing, Hunting, Slayer.
+- **Sidebar** (160px): General, Accounts, Minimap, Prospecting,
+  Traderun, Dungeons, Mining, Forestry, Fishing, Hunting, Slayer.
 - **Sidebar bottom**: *Update available*, or **Check for updates** while
   none is known, then Quit. The check's result text goes **above** the
   button: the block grows upward, so the buttons don't jump.

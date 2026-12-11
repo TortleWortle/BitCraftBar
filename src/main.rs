@@ -11,6 +11,7 @@ mod core;
 mod dps_window;
 mod floating;
 mod prospect_window;
+mod minimap_controls;
 mod minimap_window;
 mod main_window;
 mod model;
@@ -153,6 +154,7 @@ fn spawn_loops(
                 cast_window::sync(&s, cx);
                 slayer_window::sync(&s, cx);
                 traderun_window::sync(&s, cx);
+                minimap_controls::sync(&s, cx);
                 minimap_window::sync(&s, cx);
                 minimap_window::check_calibration(&s, cx);
             });
