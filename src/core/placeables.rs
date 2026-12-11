@@ -6,7 +6,7 @@
 //! growth timer (`placeable_growth_desc`) is growing; an interaction that
 //! turns it into another stage without giving items (Bait, Feed, Water,
 //! Charge, …) means the player has to act; an interaction that gives
-//! items (Collect, Chop, Harvest) means it's ready. See AGENTS.md
+//! items (Collect, Chop, Harvest) means it's ready. See docs/placeables.md
 //! "Placeables".
 
 use std::collections::{BTreeMap, HashSet};

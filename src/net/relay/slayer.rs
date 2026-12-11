@@ -1,4 +1,4 @@
-//! Slayer (see AGENTS.md "Slayer"): dens, herds and live positions of
+//! Slayer (see docs/slayer.md): dens, herds and live positions of
 //! the picked monster kinds. Only while the slayer window is on, for one
 //! character ([`Interest`], set by the hub), and all lookups (the fixed
 //! set never changes):

@@ -8,7 +8,7 @@
 //! with the player count only adds armor). Inside a dungeon room, enemies
 //! of the same type are one group (user request: "all damage done to a
 //! starseeker skirmisher would count as a sum for that room"). See
-//! AGENTS.md "DPS meter".
+//! docs/dps-meter.md.
 
 use std::collections::HashMap;
 

@@ -5,7 +5,7 @@
 //! the slayer window and the minimap overlay show of it (the nearest one,
 //! what's on the minimap, rim arcs toward what isn't).
 //!
-//! Data (see AGENTS.md "Slayer"): a **den** is a resource on the map (user:
+//! Data (see docs/slayer.md): a **den** is a resource on the map (user:
 //! "a den is a type of resource on the map", `resource_desc` 2145270439
 //! "Jakyl Den"; the only one on the map, in every region). Herds are
 //! where mobs live: `enemy_mob_monitor_state` = one row per live enemy

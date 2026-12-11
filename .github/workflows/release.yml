@@ -1,5 +1,5 @@
 # Builds for Windows, macOS and Linux and publishes a GitHub release. See
-# AGENTS.md "Releases".
+# docs/releases.md.
 # - Tag push `v0.2.0` (matching Cargo.toml `version`): a normal release.
 # - Nightly (03:00 UTC) or manual run: replaces the `nightly` pre-release,
 #   but only if the default branch changed since the last nightly (manual

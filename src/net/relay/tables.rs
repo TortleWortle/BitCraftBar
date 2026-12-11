@@ -1,7 +1,7 @@
 //! Typed rows: one struct per relay table read, with what its columns
 //! mean. The only place column numbers appear (from the schema,
 //! `GET …/v1/database/idc-14/schema?version=9`, and checked live; see
-//! AGENTS.md "SpacetimeDB relay"). Fields are only the columns used.
+//! docs/relay.md). Fields are only the columns used.
 //!
 //! Parsing never fails: a missing or malformed column is None (test rows
 //! are often cut short; the readers decide what they can't do without).

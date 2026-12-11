@@ -1,6 +1,6 @@
 //! HTTP: the relay's JSON API (`https://relay.bitcraftsync.app`: player
-//! search, mirrored regions) and the GitHub update check. See AGENTS.md
-//! "Data sources".
+//! search, mirrored regions) and the GitHub update check. See docs/relay.md
+//! "Relay HTTP API".
 
 use std::sync::OnceLock;
 

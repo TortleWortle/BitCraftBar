@@ -3,7 +3,7 @@
 //! …) from BitCraft's SpacetimeDB via the community read-only relay
 //! `relay.bitcraftsync.app` (one port per region: 3000 + region). No
 //! account/token needed. Protocol: SpacetimeDB v1 JSON
-//! (`v1.json.spacetimedb`). See AGENTS.md "SpacetimeDB relay".
+//! (`v1.json.spacetimedb`). See docs/relay.md.
 //!
 //! Layout: this file has the connection and the subscriptions; [`store`]
 //! the rows a connection holds; [`tables`] what each table's columns are

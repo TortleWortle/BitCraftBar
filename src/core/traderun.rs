@@ -1,7 +1,7 @@
 //! Traderunning (BitCraft 1.1 "Midwinter", Merchanting part 1; user
 //! request: a contract tracker with an arrow and a minimap direction
 //! indicator "like slayer"). Found in the live catalog (2026-12-10; the
-//! public server repo predates the update), see AGENTS.md "Traderunning":
+//! public server repo predates the update), see docs/traderun.md:
 //!
 //! - Every biome has "Rumbagh's <biome> Storehouse" buildings (invisible,
 //!   ~9 per region). Each spawns two resources: a **Collect** node (the
