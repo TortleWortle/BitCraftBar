@@ -1,35 +1,94 @@
 # BitCraft Tracker
 
-Cross-platform (macOS, Windows, Linux) tray app showing the status of a
-BitCraft character, built with Rust and [GPUI](https://gpui.rs). Data comes
-from [BitJita](https://bitjita.com). Behavior, status rules, data sources and
-design decisions are documented in [`AGENTS.md`](AGENTS.md).
+A tray / menu bar app for [BitCraft](https://bitcraftonline.com) that shows
+whether your characters are still doing something useful while you're AFK
+crafting or gathering. It also has optional always-on-top overlays for
+playing: prospecting, traderunning, slayer tracking and dungeons.
 
-## Run
+Built in Rust with [GPUI](https://gpui.rs) for macOS, Windows and Linux.
+It's a fan-made tool, not affiliated with Clockwork Labs.
+
+## Features
+
+- **Tray status**: a ring colored by overall status around a stamina pie,
+  with a label such as `Leatherworking 22% — T2 grown · Resting` (the
+  tooltip on Windows/Linux). Tracks several characters and follows the one
+  with the worst status.
+- **Popup panel**: stamina, food, satiation, XP, the resource you're
+  gathering, crafts, passive crafts, plants and nearby dungeons.
+- **Floating window** per character: a small always-on-top card with your
+  current work, bars and badges for every tracker. It has a compact layout
+  with in-game-style XP drops.
+- **Trackers**: crafts (your own and ones you help with), passive crafts,
+  crops, trees, animals, traps, fishing traps, sifters, surveyors and market
+  orders waiting to be collected.
+- **Notifications and sounds**: going idle, craft finished, out of food,
+  resource depleted, trade requests, plants grown, placeables ready, escaped
+  fish, drops (geodes, tree stashes, …), dungeon respawns and big dungeon
+  groups. Each one can be switched off, and characters can be muted.
+- **Prospecting**: estimates where the next step is, with a map window, a
+  search timer and an overlay on the game's minimap.
+- **Traderunning**: a contract tracker that opens while you carry a
+  shipment. It shows the way to the drop-off, a planned route over terrain
+  (roads, water, your mount) and the contract's time left.
+- **Slayer**: the nearest monsters and Jakyl dens of the kinds you pick, in
+  a window and on the minimap.
+- **Dungeons**: a DPS / threat meter, a boss cast bar, room clear progress,
+  boss room alerts and the T7 boss's Defenseless timing.
+
+Everything is set up in the main window, which opens at launch. Closing it
+quits the app.
+
+## Data
+
+All game data comes from the community read-only SpacetimeDB mirror
+[relay.bitcraftsync.app](https://relay.bitcraftsync.app). You don't need an
+account or a game token: characters are added by searching for their name.
+The relay is unofficial, so if it's down the app shows stale data and says
+so.
+
+## Install
+
+Download the latest build from
+[Releases](https://github.com/TortleWortle/BitCraftBar/releases). The
+**nightly** pre-release is built from `main` every day that has changes.
+Running builds show *Update available* when a newer release is out.
+
+The builds aren't code-signed:
+- **macOS**: universal `.app`. On the first launch use *System Settings →
+  Privacy & Security → Open Anyway*.
+- **Windows**: `.exe`. SmartScreen warns: *More info → Run anyway*.
+- **Linux**: binary in a `.tar.gz`. It needs the runtime libraries listed
+  under Build.
+
+Only macOS is regularly used. Windows and Linux builds are produced but
+mostly untested; issues are welcome.
+
+## Build
 
 ```sh
 cargo run --release            # tray icon; click it for the panel
 cargo run --release -- --open  # also open the panel at launch
-BITCRAFT_DEBUG=1 cargo run     # log status/label changes to stderr
+BITCRAFT_DEBUG=1 cargo run     # log status / label changes and notifications
+BITCRAFT_NO_NOTIFY=1 cargo run # no desktop notifications
+cargo test                     # status rules and data parsing
 ```
 
-Settings (tracked characters, sounds) are stored in
-`<config dir>/bitcraft-tracker/settings.json`
-(macOS `~/Library/Application Support`, Linux `~/.config`, Windows `%APPDATA%`).
+Requirements:
+- **macOS**: nothing extra. Shaders are compiled at runtime, so you don't
+  need Xcode's Metal toolchain.
+- **Windows**: the MSVC toolchain (Visual Studio Build Tools).
+- **Linux**: GPUI's and the audio output's libraries, e.g. on Debian/Ubuntu:
+  `sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 libfontconfig-dev libasound2-dev`.
+  The tray uses StatusNotifierItem (no GTK). It works on KDE, XFCE and
+  similar; GNOME needs the *AppIndicator and KStatusNotifierItem* extension.
+  Without a tray the panel opens as a window.
 
-### Platform requirements
+Settings are stored in `<config dir>/bitcraft-tracker/settings.json`
+(macOS `~/Library/Application Support`, Linux `~/.config`, Windows
+`%APPDATA%`).
 
-- **macOS**: nothing extra. Shaders are compiled at runtime
-  (`runtime_shaders`), so Xcode's Metal toolchain isn't needed to build.
-- **Windows**: MSVC toolchain (Visual Studio Build Tools).
-- **Linux**: GPUI's dependencies (Vulkan, xkbcommon, wayland/X11 libs,
-  fontconfig), e.g. on Debian/Ubuntu:
-  `sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 libfontconfig-dev libssl-dev`.
-  The tray uses the D-Bus StatusNotifierItem protocol (`ksni`, no GTK): works
-  on KDE, XFCE, etc.; GNOME needs the *AppIndicator and KStatusNotifierItem*
-  extension. Without a tray the panel opens as a window instead.
-
-## Releases
+## Releasing
 
 Bump `version` in `Cargo.toml`, commit, then tag and push:
 
@@ -37,51 +96,11 @@ Bump `version` in `Cargo.toml`, commit, then tag and push:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` builds Windows (`.exe`), macOS (universal
-`.app`) and Linux (binary) and publishes a GitHub release. Running apps
-show *Update available* in the popup (checked at startup and every 12h).
-Builds aren't code-signed: Windows SmartScreen and macOS Gatekeeper warn
-on first launch (macOS: *System Settings → Privacy & Security → Open
-Anyway*).
+GitHub Actions builds all three platforms and publishes the release. See
+[`docs/releases.md`](docs/releases.md).
 
-## Layout
+## Contributing
 
-```
-src/main.rs        GPUI app, tray click → popup placement, opens the main window
-src/main_window.rs Main window: character search, floating window toggle, sounds
-src/floating.rs    Floating always-on-top overview
-src/ui.rs          AppState (model + tray + popup) and the Panel view
-src/model.rs       Port of AppModel: routes events, loading/offline, notifications
-src/core/          No GPUI/I/O: status monitor, trackers + rules, skills, types
-src/net/           Tokio thread: live websocket, REST poll, SpacetimeDB relay
-src/tray.rs        Tray icon (ring + stamina pie drawn with tiny-skia)
-src/notifier.rs    Desktop notifications (notify-rust)
-src/settings.rs    settings.json
-```
-
-Data flows one way: the network thread sends `net::Outgoing` messages over a
-channel; a GPUI foreground task feeds them into `Model`, which produces
-commands (subscribe, reconnect, track character) and notifications that
-`AppState::flush` forwards.
-
-## Platform notes
-
-- **Menu bar text**: macOS shows the label next to the icon (plain text, one
-  color). Windows/Linux trays only show icons, so the label is the tooltip.
-- **Popup**: a borderless GPUI window placed under the tray icon (above it
-  when the tray is at the bottom of the screen, e.g. the Windows taskbar);
-  it closes when it loses focus. On Wayland, windows can't position
-  themselves, so the compositor decides where it appears.
-- **Reconnect on wake / network change**: not implemented; the 15s ping
-  detects dead connections within ~30s instead.
-- **Main window**: opens at launch (character, floating window, sounds);
-  closing it quits the app. The popup's *Settings* button brings it to the
-  front.
-- **Popup height**: the window is resized to the panel's measured height
-  after layout (GPUI has no "size to content" or move API; `platform.rs`
-  sets the native frame on macOS/Windows so the anchored edge stays put).
-- **macOS notifications** need an app bundle to send as. Unbundled
-  (`cargo run`) they're sent as Terminal; without setting this,
-  `mac-notification-sys` asks "Where is use_default?" in a dialog.
-- **TLS**: rustls with the `ring` provider (installed in `main`), not aws-lc,
-  so Windows builds don't need cmake/NASM.
+Behavior, status rules, data sources and design decisions are documented
+in [`AGENTS.md`](AGENTS.md), with one file per feature in [`docs/`](docs/).
+Update the relevant one in the same change as the code.
