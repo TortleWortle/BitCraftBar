@@ -73,7 +73,7 @@ on the minimap overlay.
     den (`SlayerData::nearest`), in any region.
   - Under each row: "Region 14 · Pine Woods · 3 on minimap", or "None
     alive · lives in …" / "None found yet" / "Position unknown".
-  - Then the minimap controls.
+  - Then a button opening the minimap calibration window.
 - **Minimap layer** (`SlayerData::overlay`): drawn only when the overlay
   is the slayer character's, only outside (inside, the game's minimap
   shows the interior), and only for the player's region (all when the

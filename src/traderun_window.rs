@@ -4,8 +4,8 @@
 //! window with the route ("Swamp → Autumn Forest"), an arrow (north up,
 //! like the game's locked minimap) and the distance to the nearest
 //! drop-off that takes it, the contract's time left as a bar, and what
-//! delivering pays. Below, the minimap overlay's controls (the overlay
-//! points to the drop-off, `crate::minimap_window`). ✕ hides it for the
+//! delivering pays. Below, a button opening the minimap calibration
+//! window (the overlay points to the drop-off, `crate::minimap_window`). ✕ hides it for the
 //! rest of that contract. Movable; position saved per character.
 
 use gpui::{
@@ -237,13 +237,7 @@ impl Render for TraderunWindow {
                 d.child(div().text_size(px(11.0)).text_color(theme.secondary).child(format!("+{more} more shipment{}", if more == 1 { "" } else { "s" })))
             })
             .when(state.settings.traderun_minimap, |d| {
-                d.child(crate::prospect_window::minimap_controls(
-                    &self.state,
-                    state.minimap_unlocked,
-                    state.minimap_calibration.is_some(),
-                    state.settings.minimap_scale.is_some(),
-                    theme,
-                ))
+                d.child(crate::minimap_controls::open_row(&self.state, state, theme))
             });
         crate::overlay::sized_to_card(card, self.fit.width(WIDTH)).into_any_element()
     }

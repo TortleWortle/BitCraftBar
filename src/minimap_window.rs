@@ -3,15 +3,16 @@
 //! locked north up, as the user set it). A transparent, click-through
 //! window over that circle: the band where the next step can be, the
 //! estimate with its find radius, a dashed line to it;
-//! a marker on the rim when the estimate is off the minimap. Placed from
-//! the prospecting window (Move / size, user's choice), scale calibrated
-//! there too (`core::minimap`: click the shown marker, walk there).
+//! a marker on the rim when the estimate is off the minimap. Placed and
+//! its scale calibrated from the calibration window
+//! (`crate::minimap_controls`: Move / size; `core::minimap`: click the
+//! shown marker, walk there), which the prospecting, slayer and traderun
+//! windows open with a button.
 //! Also the slayer window's picked monster kinds (user request): mobs on
 //! the minimap as dots and dens as triangles in the kind's color, and a
 //! piece of the rim in that color toward the nearest one when none is on
 //! it, with its rough distance (`core::slayer::SlayerData::overlay`; only
-//! the player's region, within the max range setting); placed and
-//! calibrated from the slayer window as well.
+//! the player's region, within the max range setting).
 //! And the traderun window's drop-off (user request: "minimap direction
 //! indicator (like slayer)"): an amber crate mark when it's on the
 //! minimap, else an amber rim arc toward it with its distance and the

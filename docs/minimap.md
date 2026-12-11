@@ -17,11 +17,12 @@ this; the relay has no camera rotation). Off by default.
   dashed line, and a purple pointer on the rim when the estimate is off
   the minimap. Found steps and past search starts were drawn once and
   removed at the user's request.
-- **Placement**: controls live in the small **calibration window**
-  (`src/minimap_controls.rs`, 240px, ✕ turns the setting off, position
-  saved) and in the prospecting, slayer and traderun windows
-  (`prospect_window::minimap_controls`). The label goes on its
-  own line with the buttons wrapping under it; on one line they were
+- **Placement**: the controls live only in the small **calibration
+  window** (`src/minimap_controls.rs`, 240px, ✕ turns the setting off,
+  position saved). The prospecting, slayer and traderun windows have one
+  button that opens / closes it (`minimap_controls::open_row`; user
+  request: it replaced their copies of the controls). The label goes on
+  its own line with the buttons wrapping under it; on one line they were
   clipped.
   - **Move** (circle + center cross; drag it) / **Lock**; **− / +**
     change the radius by 2px.
@@ -45,8 +46,8 @@ this; the relay has no camera rotation). Off by default.
     didn't happen within 2 min.
   - The stop is used because the relay's movement destination is only
     the next step (~3.3 tiles).
-  - Until calibrated, the overlay says so and the controls' label is
-    orange.
+  - Until calibrated, the overlay says so and the windows' "Minimap
+    overlay" label is orange.
 - **Roads layer** (`minimap_window::paint_roads`, under every other
   layer; outside and calibrated only):
   - Paved small tiles as light stone squares on a dark edge (at least

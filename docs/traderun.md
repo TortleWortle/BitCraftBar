@@ -44,7 +44,8 @@ BitCraft 1.1 "Midwinter" (2026-12-10), Merchanting part 1.
     region**, its region and its coordinates.
   - The contract's time left as a bar: green, orange in the last 10 min,
     red "Contract expired".
-  - The payout, "+N more shipments", and the minimap controls.
+  - The payout, "+N more shipments", and a button opening the minimap
+    calibration window.
 - **Minimap layer** (on by default; outside only): an amber square with
   "Drop-off" when the drop-off is on the minimap; else an amber rim arc
   (one lane in from the slayer arcs) with its rough distance and the

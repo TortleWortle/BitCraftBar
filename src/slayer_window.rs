@@ -4,8 +4,8 @@
 //! A row per picked monster kind (main window *Slayer* page) in its own
 //! color: a dot when its mobs are tracked, a triangle when its dens are;
 //! how far the nearest one is and which way, and its region / biome.
-//! Below them, the minimap overlay's controls (placement, calibration),
-//! like the prospecting window's: the overlay draws the picked kinds
+//! Below them, a button opening the minimap calibration window
+//! (`minimap_controls::open_row`): the overlay draws the picked kinds
 //! (`crate::minimap_window`). ✕ turns the setting off. Movable; position
 //! saved (`slayer_origin`).
 
@@ -133,13 +133,7 @@ impl Render for SlayerWindow {
             // The overlay is open (to place / calibrate) once something's
             // picked.
             .when(state.settings.slayer_active(), |d| {
-                d.child(crate::prospect_window::minimap_controls(
-                    &self.state,
-                    state.minimap_unlocked,
-                    state.minimap_calibration.is_some(),
-                    state.settings.minimap_scale.is_some(),
-                    theme,
-                ))
+                d.child(crate::minimap_controls::open_row(&self.state, state, theme))
             });
         crate::overlay::sized_to_card(card, self.fit.width(WIDTH)).into_any_element()
     }

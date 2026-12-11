@@ -159,32 +159,9 @@ impl Render for ProspectWindow {
                 d.child(timer_row(&self.state, &p, elapsed, times, theme))
             })
             .child(minimap(&p, here, m.heading.angle, state.settings.prospect_map_turns, &self.state, theme))
-            .when(state.settings.minimap_overlay, |d| {
-                d.child(minimap_controls(
-                    &self.state,
-                    state.minimap_unlocked,
-                    state.minimap_calibration.is_some(),
-                    state.settings.minimap_scale.is_some(),
-                    theme,
-                ))
-            });
+            .when(state.settings.minimap_overlay, |d| d.child(crate::minimap_controls::open_row(&self.state, state, theme)));
         crate::overlay::sized_to_card(card, self.fit.width(WIDTH)).into_any_element()
     }
-}
-
-/// Top-down map, north up, centered on the player.
-/// A label line with its buttons under it, wrapping (user report: on one
-/// line the minimap and the old arrow controls were clipped in the 220px
-/// window).
-fn control_row(label: impl IntoElement, buttons: Vec<gpui::AnyElement>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .pt_1()
-        .text_size(px(11.0))
-        .child(label)
-        .child(div().flex().flex_wrap().gap_1().children(buttons))
 }
 
 /// Search timer (user request, setting `prospect_timer`): this search's
@@ -261,71 +238,6 @@ fn timer_row(
         )
         .child(div().text_size(px(11.0)).text_color(theme.secondary).child(stats))
         .children(overall.map(|o| div().text_size(px(11.0)).text_color(theme.secondary).child(o)))
-}
-
-/// The minimap overlay's controls (`crate::minimap_window`; user: placing
-/// it from here is fine): unlock to drag it onto the game's minimap /
-/// lock, its size, and the scale calibration (click the shown circle on
-/// the minimap and walk there; redo after zooming).
-pub(crate) fn minimap_controls(
-    state: &Entity<AppState>,
-    unlocked: bool,
-    calibrating: bool,
-    calibrated: bool,
-    theme: Theme,
-) -> impl IntoElement {
-    let button = |id: &'static str, text: &'static str, tip: &'static str, action: Box<dyn Fn(&Entity<AppState>, &mut App)>| {
-        let st = state.clone();
-        let action: std::rc::Rc<dyn Fn(&Entity<AppState>, &mut App)> = action.into();
-        div()
-            .id(id)
-            .px_1p5()
-            .rounded_sm()
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme.hover))
-            .child(text)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .tooltip(crate::floating::tooltip(tip, theme))
-            // Deferred: these update the overlay's window from this one's
-            // handler.
-            .on_click(move |_, _, cx| {
-                let (st, action) = (st.clone(), action.clone());
-                cx.defer(move |cx| action(&st, cx));
-            })
-    };
-    let step = crate::minimap_window::RADIUS_STEP;
-    let label = div()
-        .text_color(if calibrated || calibrating { theme.secondary } else { rgb(0xff9f0a) })
-        .child(if calibrated || calibrating { "Minimap overlay" } else { "Minimap overlay: needs calibrating" });
-    let mut buttons = vec![
-        button(
-            "minimap-move",
-            if unlocked { "Lock" } else { "Move" },
-            if unlocked { "Lock the overlay: clicks go through it to the game" } else { "Unlock the overlay to drag it onto the game's minimap" },
-            Box::new(move |st, cx| crate::minimap_window::set_unlocked(st, !unlocked, cx)),
-        )
-        .into_any_element(),
-        button("minimap-smaller", "−", "Smaller circle", Box::new(move |st, cx| crate::minimap_window::resize(st, -step, cx)))
-            .into_any_element(),
-        button("minimap-bigger", "+", "Bigger circle", Box::new(move |st, cx| crate::minimap_window::resize(st, step, cx)))
-            .into_any_element(),
-        button(
-            "minimap-calibrate",
-            if calibrating { "Other spot" } else { "Calibrate" },
-            "Shows a circle on the minimap: click it, let your character walk there, and the overlay learns the minimap's scale (redo after zooming)",
-            Box::new(|st, cx| crate::minimap_window::calibrate(st, true, cx)),
-        )
-        .into_any_element(),
-    ];
-    if calibrating {
-        buttons.push(
-            button("minimap-cancel", "Cancel", "Stop calibrating", Box::new(|st, cx| crate::minimap_window::calibrate(st, false, cx)))
-                .into_any_element(),
-        );
-    }
-    control_row(label, buttons)
 }
 
 /// `turns` (user request, setting): the map turns so the direction the

@@ -1069,7 +1069,7 @@ impl MainWindow {
                 .child(self.toggle_with_note(
                     "traderun-minimap",
                     "Point to the drop-off on the minimap overlay",
-                    "Set the Minimap to Locked in the game's settings, and calibrate the overlay in the tracker window.",
+                    "Set the Minimap to Locked in the game's settings, and calibrate the overlay (Minimap page, or the button in the tracker window).",
                     settings.traderun_minimap,
                     theme,
                     |s, v| s.traderun_minimap = v,
@@ -1612,7 +1612,7 @@ impl MainWindow {
                 .child(self.toggle_with_note(
                     "slayer-window",
                     "Slayer window",
-                    "The nearest mob or den of each kind picked below, and the same on the minimap overlay (place and calibrate it from the window; set the game's minimap to Locked).",
+                    "The nearest mob or den of each kind picked below, and the same on the minimap overlay (place and calibrate it on the Minimap page or with the window's button; set the game's minimap to Locked).",
                     settings.slayer_window,
                     theme,
                     |s, v| s.slayer_window = v,
