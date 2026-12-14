@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::drops::{DropAlert, DropKind, DropTracker};
+use crate::core::drops::{DropAlert, DropTracker};
 use crate::core::dungeon_run::{self, DungeonRun};
 use crate::core::dungeons::{self, Dungeon, NearbyDungeons};
 use crate::core::placeables::{self, Category, PlaceableTracker};
@@ -16,9 +16,9 @@ use crate::core::trackers::{
     StaminaTracker,
 };
 use crate::core::types::{
-    EscapedFish, FoodBuffDesc, FoodState, Gather, Position, Rarity, RawBuff, duration_string, now,
+    EscapedFish, FoodBuffDesc, FoodState, Gather, Position, RawBuff, duration_string, now,
 };
-use crate::settings::Settings;
+use crate::alerts::{Alert, AlertKind};
 use crate::sound::Sound;
 use crate::net::{Command, NetEvent, RelayPlayer, RelayState};
 
@@ -40,65 +40,6 @@ pub const GATHER_ALERT_STAMINA: f64 = 0.2;
 /// After a "resource depleted" alert, the went-idle alert that usually
 /// follows is skipped (same news twice).
 const GATHER_ALERT_QUIETS_IDLE: f64 = 60.0;
-
-/// One thing to tell the user about a character: a desktop notification,
-/// a sound, or both. Whether each goes out is decided in one place,
-/// [`AlertKind::allowed`] (then the character's Mute for the sound).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Alert {
-    /// (title "<name>: <event>", body); None: a sound only.
-    pub notification: Option<(String, String)>,
-    pub sound: Option<Sound>,
-    pub kind: AlertKind,
-}
-
-/// Which setting switches an alert.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum AlertKind {
-    /// Always shown; its sound has its own checkbox (`SoundSettings`).
-    #[default]
-    Always,
-    /// A fish escaped from an ocean school (user request): shown, with
-    /// its sound, only when alerts for the rarity it awards are on
-    /// (`Settings::escaped_fish`); None = reward not known.
-    EscapedFish(Option<Rarity>),
-    /// A drop (geode, tree stash, …) appeared, or an animal lure expired
-    /// (user request): shown, with its sound, when that kind's alert is
-    /// on (`Settings::drops`).
-    Drop(DropKind),
-    /// A nearby dungeon respawned (dungeon id): its sound plays with it,
-    /// and several characters near the same dungeon show it once.
-    DungeonRespawned(String),
-    /// Something in a floating window section finished or is ready
-    /// (craft, passive craft, plants, trees, traps, …): shown, with its
-    /// sound, when that section's notifications are on
-    /// (`Settings::notifies`; the speaker on its card).
-    Section(Category),
-    /// A traderun contract is ending / expired: shown when
-    /// `Settings::traderun_alerts` is on.
-    Traderun,
-}
-
-impl AlertKind {
-    /// (show the notification, play the sound) for these settings, before
-    /// the character's Mute. A sound goes with its notification: an alert
-    /// switched off is silent too.
-    pub fn allowed(&self, settings: &Settings, sound: Option<Sound>) -> (bool, bool) {
-        let on = match self {
-            AlertKind::Always | AlertKind::DungeonRespawned(_) => true,
-            AlertKind::EscapedFish(reward) => settings.escaped_fish.enabled(*reward),
-            AlertKind::Drop(kind) => settings.drops.enabled(*kind),
-            AlertKind::Section(section) => settings.notifies(*section),
-            AlertKind::Traderun => settings.traderun_alerts,
-        };
-        let sound_on = match (self, sound) {
-            (_, None) => false,
-            (AlertKind::Drop(kind), Some(_)) => settings.drops.sounds(*kind),
-            (_, Some(s)) => settings.sounds.enabled(s),
-        };
-        (on, on && sound_on)
-    }
-}
 
 pub struct Model {
     /// Entity id (what the relay queries use).
@@ -877,30 +818,6 @@ fn away(distance: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn alerts_switched_with_their_sound() {
-        let mut s = Settings::default();
-        s.sounds.craft_finished = true;
-        let crafts = AlertKind::Section(Category::Crafts);
-        assert_eq!(crafts.allowed(&s, Some(Sound::CraftFinished)), (true, true));
-        // The section's speaker silences the notification and its sound.
-        s.set_notifies(Category::Crafts, false);
-        assert_eq!(crafts.allowed(&s, Some(Sound::CraftFinished)), (false, false));
-        // A sound's own checkbox.
-        assert_eq!(AlertKind::Always.allowed(&s, Some(Sound::TradeRequest)), (true, false));
-        assert_eq!(AlertKind::Always.allowed(&s, None), (true, false));
-        // Drops: per kind, the card's speaker for the sound.
-        let geode = AlertKind::Drop(DropKind::GemGeode);
-        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (false, false));
-        s.drops.set(DropKind::GemGeode, true);
-        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (true, true));
-        s.drops.set_sound(DropKind::GemGeode, false);
-        assert_eq!(geode.allowed(&s, Some(Sound::Drop)), (true, false));
-        // Escaped fish and dungeon respawns: with their notification.
-        assert_eq!(AlertKind::EscapedFish(None).allowed(&s, Some(Sound::EscapedFish)), (true, true));
-        assert_eq!(AlertKind::DungeonRespawned("1".into()).allowed(&s, Some(Sound::DungeonRespawned)), (true, true));
-    }
 
     #[test]
     fn nothing_while_loading() {

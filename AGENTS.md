@@ -161,18 +161,24 @@ with rodio (no default features) on a short-lived thread.
 - Each sound checkbox is off by default and applies to every character.
   A character's **Mute** silences just that one.
 
-**One pipeline** (`model::Alert`): the model emits an `Alert`, which has
+**One pipeline** (`alerts::Alert`): the model emits an `Alert`, which has
 an optional notification, an optional sound and an `AlertKind` naming
 the setting that switches it (`Always`, `EscapedFish`, `Drop`,
-`DungeonRespawned`, `Section`).
+`DungeonRespawned`, `Section`, `Traderun`).
 - `Model::emit` drops every alert **while the character is loading**.
   That's one gate; state like "already alerted" sets still updates.
-- `AppState::flush` asks `AlertKind::allowed(settings, sound)`. A kind's
+- `AppState::flush` hands each character's alerts, and the app's own
+  (dungeon runs), to `alerts::Dispatcher`, then plays and shows the
+  `Effect`s it returns. No other code calls `sound::play` /
+  `notifier::notify` for an alert.
+- The dispatcher asks `AlertKind::allowed(settings, sound)`. A kind's
   setting switches the notification and its sound together. Other sounds
   use their checkbox (`SoundSettings::enabled`).
-- Then come the character's Mute and the dungeon dedupe (one alert per
-  dungeon, however many characters see it; `AppState::dungeon_alerts`,
-  60s). Tested in `model.rs`.
+- Then Mute: a character's silences its sounds only (notifications still
+  show); the app's alerts are silent only when every character is muted.
+- And the dungeon dedupe: one respawn alert per dungeon however many
+  characters see it, within 60s of its last alert (repeats restart the
+  window; switched-off alerts count too). Tested in `alerts.rs`.
 
 | Event | Rule | Sound |
 |---|---|---|
@@ -211,6 +217,8 @@ src/route_planner.rs traderun routes: terrain fetch + planning (background);
 src/terrain_cache.rs terrain on disk (24h), shared by routes and roads
 src/model.rs         one character: events → trackers, loading/offline,
                      status, alerts, label text
+src/alerts.rs        Alert, AlertKind, Dispatcher: which alerts sound and
+                     show (settings, Mute, dungeon dedupe; tested)
 src/platform.rs      native bits GPUI lacks (AppKit / Win32)
 src/core/            no GPUI, no I/O, unit-tested: status, trackers,
                      badges, placeables, drops, prospecting, minimap,

@@ -32,3 +32,13 @@ _Avoid_: combine strategy, reducer
 **Player region**:
 The region that currently holds the character's own rows (the one with `player_state`), preferring a live feed over one that is reconnecting.
 _Avoid_: home region, current region, main region
+
+## Alerts
+
+**Alert**:
+Something worth telling the user right now, as a desktop notification, a sound, or both; raised by a character or by the app itself (dungeon runs).
+_Avoid_: notification (for the whole thing), event, message
+
+**Mute**:
+A character's switch that silences its alerts' sounds; its notifications still show.
+_Avoid_: do not disturb, silence (as a setting)

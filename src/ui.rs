@@ -20,7 +20,8 @@ use crate::core::dungeons;
 use crate::core::placeables::Category;
 use crate::core::dungeons::Dungeon;
 use crate::core::types::{Gather, PlayerSummary};
-use crate::model::{AlertKind, Model};
+use crate::alerts::{Alert, AlertKind, Dispatcher, Effect, Origin};
+use crate::model::Model;
 use crate::net::{Command, Outgoing, RelayState};
 use crate::notifier;
 use crate::sound::Sound;
@@ -60,9 +61,6 @@ impl Placement {
         }
     }
 }
-/// A dungeon's respawn alert shows once in this window, however many
-/// characters are near it.
-const DUNGEON_ALERT_DEDUP: f64 = 60.0;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) const MAX_RESULTS_SHOWN: usize = 10;
 
@@ -130,9 +128,9 @@ pub struct AppState {
     pub update: Option<crate::net::api::Release>,
     /// The main window's "Check for updates" (user request).
     pub update_check: UpdateCheck,
-    /// Dungeon respawn alerts already shown (dungeon id → when), so
-    /// several characters near the same dungeon show it once.
-    dungeon_alerts: HashMap<String, f64>,
+    /// Decides which alerts sound and show (settings, Mute, the dungeon
+    /// dedupe across characters).
+    dispatcher: Dispatcher,
     /// Dungeon runs' big group alerts (one tracker for every character:
     /// they all see every region's dungeons).
     dungeon_runs: dungeons::DungeonRuns,
@@ -193,7 +191,7 @@ impl AppState {
             search_task: None,
             update: None,
             update_check: UpdateCheck::Idle,
-            dungeon_alerts: HashMap::new(),
+            dispatcher: Dispatcher::default(),
             dungeon_runs: Default::default(),
             last_debug_line: None,
         };
@@ -321,7 +319,6 @@ impl AppState {
     fn flush(&mut self) {
         let mut settings_changed = false;
         let now = crate::core::types::now();
-        self.dungeon_alerts.retain(|_, at| now - *at < DUNGEON_ALERT_DEDUP);
         for m in &mut self.characters {
             m.dungeons.filter = dungeons::DungeonFilter::new(self.settings.dungeon_range, &self.settings.dungeon_hidden_tiers);
             m.dungeons.lead = self.settings.dungeon_alert_lead as f64;
@@ -340,22 +337,8 @@ impl AppState {
                     settings_changed = true;
                 }
             }
-            let muted = self.settings.character(&m.user_id).is_some_and(|c| c.muted);
-            for alert in m.take_alerts() {
-                // Once for every character near it.
-                if let AlertKind::DungeonRespawned(id) = &alert.kind
-                    && self.dungeon_alerts.insert(id.clone(), now).is_some()
-                {
-                    continue;
-                }
-                let (show, sound) = alert.kind.allowed(&self.settings, alert.sound);
-                if let Some(s) = alert.sound.filter(|_| sound && !muted) {
-                    crate::sound::play(s, self.settings.sounds.volume);
-                }
-                if let Some((title, body)) = alert.notification.filter(|_| show) {
-                    notifier::notify(title, body);
-                }
-            }
+            let alerts = m.take_alerts();
+            perform(self.dispatcher.dispatch(Origin::Character(&m.user_id), alerts, &self.settings, now));
             if let Some(c) = self.settings.character_mut(&m.user_id)
                 && m.username.is_some()
                 && c.username != m.username
@@ -432,13 +415,15 @@ impl AppState {
         let from = m.overworld();
         let s = &self.settings;
         let big = self.dungeon_runs.update(&m.dungeons.tracker.dungeons, &s.dungeon_run_tiers, s.dungeon_run_players);
-        let muted = s.characters.iter().all(|c| c.muted);
-        for d in big {
-            if s.sounds.dungeon_run && !muted {
-                crate::sound::play(Sound::DungeonRun, s.sounds.volume);
-            }
-            notifier::notify("Dungeon run".into(), run_text(&d, dungeons::distance(&d, from)));
-        }
+        let alerts = big
+            .iter()
+            .map(|d| Alert {
+                notification: Some(("Dungeon run".into(), run_text(d, dungeons::distance(d, from)))),
+                sound: Some(Sound::DungeonRun),
+                kind: AlertKind::Always,
+            })
+            .collect();
+        perform(self.dispatcher.dispatch(Origin::App, alerts, &self.settings, crate::core::types::now()));
     }
 
     /// Forget the popup (its window is being removed).
@@ -583,6 +568,16 @@ pub fn run_text(d: &Dungeon, distance: f64) -> String {
 }
 
 /// `BITCRAFT_DEBUG=1` status line for one character.
+/// Plays and shows what the dispatcher decided.
+fn perform(effects: Vec<Effect>) {
+    for effect in effects {
+        match effect {
+            Effect::Play(sound, volume) => crate::sound::play(sound, volume),
+            Effect::Notify(title, body) => notifier::notify(title, body),
+        }
+    }
+}
+
 fn debug_line(m: &Model) -> String {
     let line = format!(
         "{} [{:?}] {} | offline {} sat_max {} | stamina {:?}/{:?} | relay {:?} | plants {} | passive {} | crafts {} | food {}",
