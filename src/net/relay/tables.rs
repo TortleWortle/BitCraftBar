@@ -288,7 +288,7 @@ pub(super) struct ActiveBuffState {
     pub buffs: Vec<RawBuff>,
 }
 table!(ActiveBuffState, "active_buff_state", |c| ActiveBuffState {
-    buffs: c.get(1).and_then(crate::net::parse_buffs).unwrap_or_default(),
+    buffs: c.get(1).and_then(parse_buffs).unwrap_or_default(),
 });
 
 /// `buff_desc` = [id, buff_type_id, name, …].
@@ -862,4 +862,46 @@ fn climb(v: Option<&Value>) -> impl Iterator<Item = i64> + '_ {
         Value::Object(m) => m.get("max_elevation_difference").and_then(int),
         _ => None,
     })
+}
+
+/// Relay `active_buff_state.active_buffs` (`[buff_id, [start (Unix s)],
+/// duration (s), values]`, start possibly `{"…": n}`) → started buffs.
+/// None if `list` isn't an array.
+fn parse_buffs(list: &Value) -> Option<Vec<RawBuff>> {
+    fn number(v: &Value) -> Option<f64> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::Array(a) => a.first().and_then(number),
+            Value::Object(o) => o.values().find_map(number),
+            _ => None,
+        }
+    }
+    let buffs = list
+        .as_array()?
+        .iter()
+        .filter_map(|b| {
+            let b = b.as_array()?;
+            let start = number(b.get(1)?)?;
+            // Inactive entries have start 0.
+            (start > 0.0).then_some(RawBuff { id: number(b.first()?)? as i64, start, duration: number(b.get(2)?)? })
+        })
+        .collect();
+    Some(buffs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_relay_buffs() {
+        // Inactive entry (start 0) dropped; wrapped start accepted.
+        let relay = json!([[7, [1_700_000_000], 1800, []], [8, [0], 900, []], [9, {"t": 1_700_000_100}, 900, []]]);
+        assert_eq!(
+            parse_buffs(&relay),
+            Some(vec![RawBuff { id: 7, start: 1_700_000_000.0, duration: 1800.0 }, RawBuff { id: 9, start: 1_700_000_100.0, duration: 900.0 }])
+        );
+        assert_eq!(parse_buffs(&Value::Null), None);
+    }
 }
