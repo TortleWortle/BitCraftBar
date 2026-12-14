@@ -13,18 +13,18 @@
 //! [`prospecting`], [`dungeons`], [`combat`], [`market`], [`slayer`],
 //! [`traderun`].
 
-mod combat;
-mod crafts;
-mod dungeons;
+pub(super) mod combat;
+pub(super) mod crafts;
+pub(super) mod dungeons;
 mod gather;
-mod market;
-mod placeables;
-mod player;
+pub(super) mod market;
+pub(super) mod placeables;
+pub(super) mod player;
 mod prospecting;
-mod slayer;
+pub(super) mod slayer;
 mod store;
 mod tables;
-mod traderun;
+pub(super) mod traderun;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -273,6 +273,40 @@ pub struct RegionData {
     pub mount: Option<crate::core::route::Mover>,
     /// This region's traderun drop-off nodes.
     pub dropoffs: Vec<Dropoff>,
+}
+
+/// Every followed region's last rows, as merge rules see them (the hub
+/// builds it after every change).
+pub struct Regions<'a> {
+    data: &'a HashMap<i64, RegionData>,
+    player: Option<i64>,
+}
+
+impl<'a> Regions<'a> {
+    /// `player`: the player region, if any region has the player's rows.
+    pub(super) fn new(data: &'a HashMap<i64, RegionData>, player: Option<i64>) -> Self {
+        Regions { data, player }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &'a RegionData> + use<'a> {
+        self.data.values()
+    }
+
+    /// The player region and its rows.
+    pub fn player(&self) -> Option<(i64, &'a RegionData)> {
+        let region = self.player?;
+        Some((region, self.data.get(&region)?))
+    }
+
+    /// One list from every region's `list`, sorted and deduplicated by
+    /// `key` (a reconnecting region can still hold a copy of a row that
+    /// moved).
+    pub fn merge_by<T: Clone, K: Ord + ?Sized>(&self, list: impl Fn(&RegionData) -> &Vec<T>, key: impl Fn(&T) -> &K) -> Vec<T> {
+        let mut merged: Vec<T> = self.iter().flat_map(|d| list(d).iter().cloned()).collect();
+        merged.sort_by(|a, b| key(a).cmp(key(b)));
+        merged.dedup_by(|a, b| key(a) == key(b));
+        merged
+    }
 }
 
 pub enum RegionUpdate {

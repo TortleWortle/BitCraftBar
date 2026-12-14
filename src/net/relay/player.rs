@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::{NetEvent, RelayPlayer};
 use super::tables::{
     ActiveBuffState, BuffDesc, CharacterStatsState, ExperienceState, HealthState, MobileEntityState, PlayerState,
     PlayerUsernameState, SatiationState, StaminaState,
@@ -35,6 +36,53 @@ pub(super) fn queries(u: &str) -> Vec<String> {
     q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_REGEN_TYPE}"));
     q.push(format!("SELECT * FROM buff_desc WHERE buff_type_id = {FOOD_BUFFS_TYPE}"));
     q
+}
+
+// Merge rules: the player's own rows (XP, stamina, buffs, stats, online
+// status) come from the player region. A value it doesn't have isn't sent
+// (the last one stays).
+
+/// The player's rows; None when no region has them.
+pub(in crate::net) fn merge_player(regions: &Regions) -> Option<NetEvent> {
+    let info = regions.player().and_then(|(region, d)| {
+        Some(RelayPlayer {
+            signed_in: d.signed_in?,
+            username: d.username.clone(),
+            stats: d.stats.clone(),
+            health: d.health,
+            position: d.position,
+            dungeon: d.dungeon,
+            gather: d.gather.clone(),
+            prospect: d.prospect.clone(),
+            shipments: d.shipments.clone(),
+            mount: d.mount.clone(),
+            region,
+        })
+    });
+    Some(NetEvent::RelayPlayer(info))
+}
+
+pub(in crate::net) fn merge_experience(regions: &Regions) -> Option<NetEvent> {
+    regions.player()?.1.experience.clone().map(NetEvent::Experience)
+}
+
+pub(in crate::net) fn merge_stamina(regions: &Regions) -> Option<NetEvent> {
+    regions.player()?.1.stamina.map(NetEvent::Stamina)
+}
+
+pub(in crate::net) fn merge_satiation(regions: &Regions) -> Option<NetEvent> {
+    regions.player()?.1.satiation.map(NetEvent::Satiation)
+}
+
+pub(in crate::net) fn merge_buffs(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::RelayBuffs(regions.player()?.1.buffs.clone()))
+}
+
+/// Merge rule: food buff types from every region (a catalog); not sent
+/// while none arrived.
+pub(in crate::net) fn merge_food_descs(regions: &Regions) -> Option<NetEvent> {
+    let descs: HashMap<i64, FoodBuffDesc> = regions.iter().flat_map(|d| d.food_descs.clone()).collect();
+    (!descs.is_empty()).then_some(NetEvent::FoodBuffDescs(descs))
 }
 
 impl Feed {

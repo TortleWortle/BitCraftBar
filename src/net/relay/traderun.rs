@@ -1,13 +1,14 @@
 //! Traderunning: the shipments the character carries, and where every
 //! drop-off is (see `core::traderun`).
 
-use super::Feed;
+use super::{Feed, Regions};
 use std::collections::BTreeSet;
 
 use super::tables::{DeployableDesc, DeployableState, InventoryState, LocationState, MountingState, PathfindingDesc, ResourceState};
 use crate::core::route::{Mover, WORLD_PER_TILE};
 use crate::core::traderun::{Dropoff, ROUTES, route_for_dropoff};
 use crate::core::types::OVERWORLD;
+use crate::net::NetEvent;
 
 pub(super) fn queries(u: &str) -> Vec<String> {
     let mut q = vec![
@@ -30,6 +31,11 @@ pub(super) fn queries(u: &str) -> Vec<String> {
         ));
     }
     q
+}
+
+/// Merge rule: drop-off nodes stay in their region.
+pub(in crate::net) fn merge_dropoffs(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::Dropoffs(regions.merge_by(|d| &d.dropoffs, |d| d.id.as_str())))
 }
 
 impl Feed {

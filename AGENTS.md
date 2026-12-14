@@ -14,6 +14,8 @@
 
 Read the doc before working on its area; each one records the decisions,
 relay facts and unverified points behind that code.
+- `GLOSSARY.md`: the project's domain terms (region, region feed, hub,
+  merge rule, player region …). Use them; add new ones there.
 - `docs/ui.md`: tray icon and label, popup panel, badges, main window
   pages and character cards, floating window (normal / compact), market
   orders. (`tray.rs`, `ui.rs`, `main_window.rs`, `floating.rs`,
@@ -214,8 +216,10 @@ src/core/            no GPUI, no I/O, unit-tested: status, trackers,
                      badges, placeables, drops, prospecting, minimap,
                      slayer, traderun, route, dungeons, dungeon_run,
                      combat, skill, types, version
-src/net/mod.rs       network thread: Command / Outgoing, per-character
-                     relay hub, Latch, merge_by
+src/net/mod.rs       network thread: Command / Outgoing, the loop running
+                     each character's region feeds
+src/net/hub.rs       the hub: region feeds → NetEvents (merge, delivery
+                     gate, player region; no I/O, tested)
 src/net/api.rs       relay HTTP (search, /health), GitHub update check
 src/net/relay/       one feed per region (docs/relay.md)
 src/net/terrain.rs   one-off terrain downloads

@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{ClosedListingState, TradeSessionState};
 use crate::core::types::{MarketCollect, TradeOffer};
 
@@ -14,6 +15,19 @@ pub(super) fn queries(u: &str) -> Vec<String> {
         // Filled market orders waiting at a market (region of the market).
         format!("SELECT * FROM closed_listing_state WHERE owner_entity_id = {u}"),
     ]
+}
+
+/// Merge rule: trade sessions live in the region the players are in.
+pub(in crate::net) fn merge_trades(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::TradeOffers(regions.merge_by(|d| &d.trades, |t| t.id.as_str())))
+}
+
+/// Merge rule: filled orders sit in the market's region; one entry per
+/// region, ascending.
+pub(in crate::net) fn merge_market(regions: &Regions) -> Option<NetEvent> {
+    let mut market: Vec<MarketCollect> = regions.iter().filter_map(|d| d.market.clone()).collect();
+    market.sort_by_key(|m| m.region);
+    Some(NetEvent::MarketCollect(market))
 }
 
 impl Feed {

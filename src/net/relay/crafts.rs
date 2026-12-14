@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{
     BuildingState, ClaimState, CraftingRecipeDesc, ItemDesc, LocationState, PassiveCraftState, PlayerActionState,
     ProgressiveActionState,
@@ -35,6 +36,16 @@ pub(super) fn queries(u: &str) -> Vec<String> {
     // building, recipe): finds crafts of other players they help with.
     q.push(format!("SELECT * FROM player_action_state WHERE entity_id = {u}"));
     q
+}
+
+/// Merge rule: crafting stations stay in their region.
+pub(in crate::net) fn merge_crafts(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::RelayCrafts(regions.merge_by(|d| &d.crafts, |c| c.id.as_str())))
+}
+
+/// Merge rule: crafting stations stay in their region.
+pub(in crate::net) fn merge_passive(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::RelayPassiveCrafts(regions.merge_by(|d| &d.passive, |c| c.id.as_str())))
 }
 
 impl Feed {

@@ -2,7 +2,7 @@
 
 > Part of the project docs; the rules in `AGENTS.md` (keep current and compact, decided = user decisions, unverified flags) apply here too.
 
-## SpacetimeDB relay (`src/net/relay/`, hub in `src/net/mod.rs`)
+## SpacetimeDB relay (`src/net/relay/`, hub in `src/net/hub.rs`)
 
 Community read-only mirror (`ekscrypto/spacetimedb-bitcraft-mirror`,
 MIT). No account or game token. It's unofficial, with no published
@@ -27,8 +27,10 @@ often down.
   showed 0 crafts after they traveled.)
 - So the hub runs **one feed per mirrored region** (`idc-<N>` in
   `/health`, re-read every 5 min, regions only ever added).
-- Lists are merged across regions, sorted and deduped by id
-  (`net::merge_by`).
+- Each kind of data has a **merge rule** (next to its reader in
+  `relay/<feature>.rs`, listed in `hub::MERGE_RULES`). Most are sorted
+  and deduped by id (`Regions::merge_by`); market orders are per
+  region; slayer homes and food buff types are unions.
 - Player rows come from the region that has `player_state`, preferring a
   live one: a reconnecting old region can hold a stale copy.
 
@@ -36,7 +38,7 @@ often down.
 - Lists and player rows are sent once **every region has delivered** at
   least once. Regions refusing for good are skipped and retried every 5
   min. This way a loading region never looks like missing crafts.
-- **Every event is sent only when its value changes** (`net::Latch`):
+- **Every event is sent only when its value changes** (`hub::Latch`, one per event kind):
   every region update re-sends all its rows, ~1/s while playing.
 - A reconnecting region keeps its last rows.
 - "module is still loading its initial state from upstream" (seen for
@@ -68,8 +70,15 @@ often down.
   readers, plus tests.
 - Rows are read through typed rows (`tables.rs`, `Store::all` / `by_id` /
   `by_num`). Parsing never fails (missing columns are None).
-- A new table = a struct in `tables.rs`. A new feature = a file with
-  `queries` + lookups, added to the two lists in `mod.rs`.
+- A new table = a struct in `tables.rs`. A new relay-backed list:
+  - in its feature file: `queries`, lookups, the reader, and a merge
+    rule (`merge_<thing>(&Regions) -> Option<NetEvent>`);
+  - in `relay/mod.rs`: its queries and lookups in `Feed::stable_queries`
+    / `wanted_lookups`, a `RegionData` field and its line in
+    `region_data`;
+  - in `hub.rs`: the rule in `MERGE_RULES` (that order is the send
+    order);
+  - a `NetEvent` variant and its `Model::handle` arm.
 
 **Wire format gotchas**:
 - Rows are JSON **objects in schema order** in subscribe replies and

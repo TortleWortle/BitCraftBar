@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{
     ItemDesc, PlaceableDesc, PlaceableGrowthDesc, PlaceableGrowthTimer, PlaceableInteractionDesc, PlaceableState,
 };
@@ -27,6 +28,17 @@ pub(super) fn queries(u: &str) -> Vec<String> {
         q.push(format!("SELECT {table}.* FROM {table} JOIN placeable_state ON {table}.{column} = placeable_state.{on} WHERE placeable_state.owner_entity_id = {u}"));
     }
     q
+}
+
+/// Merge rule: placeables stay in their region (escaped fish and drops:
+/// where they spawned).
+pub(in crate::net) fn merge_owned(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::Placeables(OwnedPlaceables {
+        plants: regions.merge_by(|d| &d.owned.plants, |p| p.id.as_str()),
+        placeables: regions.merge_by(|d| &d.owned.placeables, |p| p.id.as_str()),
+        drops: regions.merge_by(|d| &d.owned.drops, |d| d.id.as_str()),
+        escaped_fish: regions.merge_by(|d| &d.owned.escaped_fish, |f| f.id.as_str()),
+    }))
 }
 
 impl Feed {

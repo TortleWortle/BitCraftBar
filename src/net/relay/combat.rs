@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{
     AttackTimer, ClaimMemberState, CombatActionDesc, ContributionState, EnemyDesc, EnemyState, HealthState, ThreatState,
 };
@@ -20,6 +21,16 @@ pub(super) fn queries(u: &str) -> Vec<String> {
         // (deleted when the enemy dies).
         format!("SELECT c2.* FROM contribution_state c2 JOIN contribution_state c ON c2.enemy_entity_id = c.enemy_entity_id WHERE c.player_entity_id = {u}"),
     ]
+}
+
+/// Merge rule: claim members live in the claim's region.
+pub(in crate::net) fn merge_claim_mates(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::ClaimMates(regions.merge_by(|d| &d.claim_mates, |m| m.as_str())))
+}
+
+/// Merge rule: enemies stay in their region (the dungeon's).
+pub(in crate::net) fn merge_fights(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::Fights(regions.merge_by(|d| &d.fights, |f| f.enemy.as_str())))
 }
 
 impl Feed {

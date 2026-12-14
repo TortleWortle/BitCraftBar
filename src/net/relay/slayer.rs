@@ -18,7 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{
     BiomeDesc, EnemyAiParamsDesc, EnemyMobMonitorState, HerdState, LocationState, MobileEntityState, ResourceState,
 };
@@ -48,6 +49,27 @@ fn den_kinds(feed: &Feed) -> Vec<(i64, i64)> {
         .union(&picked.dens)
         .filter_map(|t| Some((*t, slayer::mob(*t)?.den?)))
         .collect()
+}
+
+/// Merge rule: dens, herds and mobs stay in their region; the spawn
+/// catalog is the same in every region (unioned).
+pub(in crate::net) fn merge_slayer(regions: &Regions) -> Option<NetEvent> {
+    let mut homes: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for d in regions.iter() {
+        for (t, biomes) in &d.slayer.homes {
+            let list = homes.entry(*t).or_default();
+            list.extend(biomes.iter().cloned());
+            list.sort();
+            list.dedup();
+        }
+    }
+    Some(NetEvent::Slayer(SlayerData {
+        dens: regions.merge_by(|d| &d.slayer.dens, |d| d.id.as_str()),
+        herds: regions.merge_by(|d| &d.slayer.herds, |h| h.id.as_str()),
+        mobs: regions.merge_by(|d| &d.slayer.mobs, |m| m.id.as_str()),
+        homes: homes.into_iter().collect(),
+        region: regions.player().map(|(r, _)| r),
+    }))
 }
 
 impl Feed {

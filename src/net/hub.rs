@@ -10,15 +10,36 @@
 //! Regions that refuse for good (not mirrored) are ignored.
 
 use std::collections::{BTreeSet, HashMap};
+use std::mem::{Discriminant, discriminant};
 
-use super::relay::{self, RegionData};
-use super::{NetEvent, RelayPlayer, RelayState};
-use crate::core::combat::Fight;
-use crate::core::dungeons::Dungeon;
-use crate::core::placeables::OwnedPlaceables;
-use crate::core::slayer::SlayerData;
-use crate::core::traderun::Dropoff;
-use crate::core::types::{CraftInfo, FoodBuffDesc, MarketCollect, PassiveCraft, RawBuff, TradeOffer};
+use super::relay::{self, RegionData, Regions, combat, crafts, dungeons, market, placeables, player, slayer, traderun};
+use super::{NetEvent, RelayState};
+
+/// One kind of data combined across regions: its event, or None to send
+/// nothing (nothing to say yet; never a clear).
+type MergeRule = fn(&Regions) -> Option<NetEvent>;
+
+/// Every merge rule, in the order their events are sent: the model relies
+/// on parts of it (the player's rows before XP …). A new relay-backed
+/// list adds its rule here, next to its reader in `relay/<feature>.rs`.
+const MERGE_RULES: &[MergeRule] = &[
+    crafts::merge_crafts,
+    crafts::merge_passive,
+    placeables::merge_owned,
+    player::merge_player,
+    player::merge_experience,
+    player::merge_stamina,
+    player::merge_satiation,
+    player::merge_buffs,
+    market::merge_trades,
+    market::merge_market,
+    dungeons::merge_dungeons,
+    combat::merge_claim_mates,
+    combat::merge_fights,
+    slayer::merge_slayer,
+    traderun::merge_dropoffs,
+    player::merge_food_descs,
+];
 
 /// What one change produced.
 #[derive(Debug, Default)]
@@ -35,55 +56,17 @@ pub struct Hub {
     regions: BTreeSet<i64>,
     states: HashMap<i64, RelayState>,
     data: HashMap<i64, RegionData>,
+    sent: Latch,
     loaded: bool,
     near: Option<(f64, f64)>,
-    // Last value sent per event: each is only sent when it changes.
-    sent_state: Latch<RelayState>,
-    sent_player: Latch<Option<RelayPlayer>>,
-    sent_crafts: Latch<Vec<CraftInfo>>,
-    sent_passive: Latch<Vec<PassiveCraft>>,
-    sent_owned: Latch<OwnedPlaceables>,
-    sent_buffs: Latch<Vec<RawBuff>>,
-    sent_descs: Latch<HashMap<i64, FoodBuffDesc>>,
-    sent_xp: Latch<Vec<(i64, i64)>>,
-    sent_stamina: Latch<f64>,
-    sent_satiation: Latch<f64>,
-    sent_trades: Latch<Vec<TradeOffer>>,
-    sent_market: Latch<Vec<MarketCollect>>,
-    sent_dungeons: Latch<Vec<Dungeon>>,
-    sent_mates: Latch<Vec<String>>,
-    sent_fights: Latch<Vec<Fight>>,
-    sent_slayer: Latch<SlayerData>,
-    sent_dropoffs: Latch<Vec<Dropoff>>,
 }
 
 impl Hub {
     pub fn new() -> Self {
-        Hub {
-            regions: BTreeSet::new(),
-            states: HashMap::new(),
-            data: HashMap::new(),
-            loaded: false,
-            near: None,
-            sent_state: Latch::default(),
-            // No player is what the model assumes at first: not sent.
-            sent_player: Latch(Some(None)),
-            sent_crafts: Latch::default(),
-            sent_passive: Latch::default(),
-            sent_owned: Latch::default(),
-            sent_buffs: Latch::default(),
-            sent_descs: Latch::default(),
-            sent_xp: Latch::default(),
-            sent_stamina: Latch::default(),
-            sent_satiation: Latch::default(),
-            sent_trades: Latch::default(),
-            sent_market: Latch::default(),
-            sent_dungeons: Latch::default(),
-            sent_mates: Latch::default(),
-            sent_fights: Latch::default(),
-            sent_slayer: Latch::default(),
-            sent_dropoffs: Latch::default(),
-        }
+        let mut sent = Latch::default();
+        // No player is what the model assumes at first: not sent.
+        sent.changed(NetEvent::RelayPlayer(None));
+        Hub { regions: BTreeSet::new(), states: HashMap::new(), data: HashMap::new(), sent, loaded: false, near: None }
     }
 
     /// The regions to follow now; the others' rows and states are dropped.
@@ -115,169 +98,54 @@ impl Hub {
 
     fn update(&mut self) -> HubOutput {
         let mut out = HubOutput::default();
-        let events = &mut out.events;
-        let data = &self.data;
-        if let Some(state) = self.sent_state.changed(overall_state(&self.regions, &self.states)) {
-            events.push(NetEvent::Relay(state));
-        }
-        if !all_delivered(&self.regions, &self.states, data) {
+        out.events.extend(self.sent.changed(NetEvent::Relay(overall_state(&self.regions, &self.states))));
+        if !all_delivered(&self.regions, &self.states, &self.data) {
             return out;
         }
-        // Crafting stations and placeables stay in their region (escaped
-        // fish and drops: where they spawned).
-        if let Some(list) = self.sent_crafts.changed(merge_by(data, |d| &d.crafts, |c| c.id.as_str())) {
-            events.push(NetEvent::RelayCrafts(list));
+        let regions = Regions::new(&self.data, player_region(&self.data, &self.states));
+        for rule in MERGE_RULES {
+            out.events.extend(rule(&regions).and_then(|event| self.sent.changed(event)));
         }
-        if let Some(list) = self.sent_passive.changed(merge_by(data, |d| &d.passive, |c| c.id.as_str())) {
-            events.push(NetEvent::RelayPassiveCrafts(list));
-        }
-        let owned = OwnedPlaceables {
-            plants: merge_by(data, |d| &d.owned.plants, |p| p.id.as_str()),
-            placeables: merge_by(data, |d| &d.owned.placeables, |p| p.id.as_str()),
-            drops: merge_by(data, |d| &d.owned.drops, |d| d.id.as_str()),
-            escaped_fish: merge_by(data, |d| &d.owned.escaped_fish, |f| f.id.as_str()),
-        };
-        if let Some(owned) = self.sent_owned.changed(owned) {
-            events.push(NetEvent::Placeables(owned));
-        }
-        // The player's own rows (XP, stamina, buffs, stats, online status)
-        // are in the region the player is in: the one that has
-        // `player_state`. After traveling, the old region can still hold a
-        // stale copy while it's reconnecting, so a live region wins.
-        let player_region = data
-            .iter()
-            .filter(|(_, d)| d.signed_in.is_some())
-            .max_by_key(|(r, _)| self.states.get(r) == Some(&RelayState::Live))
-            .map(|(r, _)| *r);
-        let player = player_region.and_then(|r| data.get(&r));
-        let player_info = player.and_then(|d| {
-            Some(RelayPlayer {
-                signed_in: d.signed_in?,
-                username: d.username.clone(),
-                stats: d.stats.clone(),
-                health: d.health,
-                position: d.position,
-                dungeon: d.dungeon,
-                gather: d.gather.clone(),
-                prospect: d.prospect.clone(),
-                shipments: d.shipments.clone(),
-                mount: d.mount.clone(),
-                region: player_region?,
-            })
-        });
-        // Slayer: where the player is (rounded; the last overworld spot
-        // while inside), for the feeds' nearby lookups.
-        if let Some(near) = player.and_then(|d| d.position).and_then(|p| p.overworld_tiles()).map(crate::core::slayer::round_near)
+        if let Some(near) = regions.player().and_then(|(_, d)| d.position?.overworld_tiles()).map(crate::core::slayer::round_near)
             && self.near != Some(near)
         {
             self.near = Some(near);
             out.near = Some(near);
         }
-        if let Some(info) = self.sent_player.changed(player_info) {
-            events.push(NetEvent::RelayPlayer(info));
-        }
-        if let Some(d) = player {
-            if let Some(xp) = d.experience.clone().and_then(|xp| self.sent_xp.changed(xp)) {
-                events.push(NetEvent::Experience(xp));
-            }
-            if let Some(v) = d.stamina.and_then(|v| self.sent_stamina.changed(v)) {
-                events.push(NetEvent::Stamina(v));
-            }
-            if let Some(v) = d.satiation.and_then(|v| self.sent_satiation.changed(v)) {
-                events.push(NetEvent::Satiation(v));
-            }
-            if let Some(buffs) = self.sent_buffs.changed(d.buffs.clone()) {
-                events.push(NetEvent::RelayBuffs(buffs));
-            }
-        }
-        // Sessions live in the region the players are in.
-        if let Some(trades) = self.sent_trades.changed(merge_by(data, |d| &d.trades, |t| t.id.as_str())) {
-            events.push(NetEvent::TradeOffers(trades));
-        }
-        // Filled orders sit in the market's region.
-        let mut market: Vec<MarketCollect> = data.values().filter_map(|d| d.market.clone()).collect();
-        market.sort_by_key(|m| m.region);
-        if let Some(market) = self.sent_market.changed(market) {
-            events.push(NetEvent::MarketCollect(market));
-        }
-        // Dungeons stay in their region; a player near a region's edge
-        // can be close to the next region's.
-        if let Some(dungeons) = self.sent_dungeons.changed(merge_by(data, |d| &d.dungeons, |d| d.id.as_str())) {
-            events.push(NetEvent::Dungeons(dungeons));
-        }
-        // Claim members live in the claim's region.
-        if let Some(mates) = self.sent_mates.changed(merge_by(data, |d| &d.claim_mates, |m| m.as_str())) {
-            events.push(NetEvent::ClaimMates(mates));
-        }
-        // Enemies stay in their region (the dungeon's).
-        if let Some(fights) = self.sent_fights.changed(merge_by(data, |d| &d.fights, |f| f.enemy.as_str())) {
-            events.push(NetEvent::Fights(fights));
-        }
-        // Dens, herds and mobs stay in their region; the spawn catalog is
-        // the same in every region.
-        let mut homes: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
-        for d in data.values() {
-            for (t, biomes) in &d.slayer.homes {
-                let list = homes.entry(*t).or_default();
-                list.extend(biomes.iter().cloned());
-                list.sort();
-                list.dedup();
-            }
-        }
-        let slayer = SlayerData {
-            dens: merge_by(data, |d| &d.slayer.dens, |d| d.id.as_str()),
-            herds: merge_by(data, |d| &d.slayer.herds, |h| h.id.as_str()),
-            mobs: merge_by(data, |d| &d.slayer.mobs, |m| m.id.as_str()),
-            homes: homes.into_iter().collect(),
-            region: player_region,
-        };
-        if let Some(slayer) = self.sent_slayer.changed(slayer) {
-            events.push(NetEvent::Slayer(slayer));
-        }
-        // Drop-off nodes stay in their region.
-        if let Some(dropoffs) = self.sent_dropoffs.changed(merge_by(data, |d| &d.dropoffs, |d| d.id.as_str())) {
-            events.push(NetEvent::Dropoffs(dropoffs));
-        }
-        let descs: HashMap<i64, FoodBuffDesc> = data.values().flat_map(|d| d.food_descs.clone()).collect();
-        if let Some(descs) = Some(descs).filter(|d| !d.is_empty()).and_then(|d| self.sent_descs.changed(d)) {
-            events.push(NetEvent::FoodBuffDescs(descs));
-        }
         if !self.loaded {
-            events.push(NetEvent::RelayLoaded);
+            out.events.push(NetEvent::RelayLoaded);
             self.loaded = true;
         }
         out
     }
 }
 
-/// The last value sent for one event, so it's only sent again when it
+/// The last event sent of each kind, so each is only sent again when it
 /// changes (every region update re-sends everything).
-struct Latch<T>(Option<T>);
+#[derive(Default)]
+struct Latch(HashMap<Discriminant<NetEvent>, NetEvent>);
 
-impl<T> Default for Latch<T> {
-    fn default() -> Self {
-        Latch(None)
-    }
-}
-
-impl<T: PartialEq + Clone> Latch<T> {
-    /// `value` when it differs from the last one (now remembered as sent).
-    fn changed(&mut self, value: T) -> Option<T> {
-        if self.0.as_ref() == Some(&value) {
+impl Latch {
+    /// `event` when it differs from the last of its kind (now remembered
+    /// as sent).
+    fn changed(&mut self, event: NetEvent) -> Option<NetEvent> {
+        let kind = discriminant(&event);
+        if self.0.get(&kind) == Some(&event) {
             return None;
         }
-        self.0 = Some(value.clone());
-        Some(value)
+        self.0.insert(kind, event.clone());
+        Some(event)
     }
 }
 
-/// One list from every region's `list`, sorted and deduplicated by `key`
-/// (a reconnecting region can still hold a copy of a row that moved).
-fn merge_by<T: Clone, K: Ord + ?Sized>(data: &HashMap<i64, RegionData>, list: impl Fn(&RegionData) -> &Vec<T>, key: impl Fn(&T) -> &K) -> Vec<T> {
-    let mut merged: Vec<T> = data.values().flat_map(|d| list(d).iter().cloned()).collect();
-    merged.sort_by(|a, b| key(a).cmp(key(b)));
-    merged.dedup_by(|a, b| key(a) == key(b));
-    merged
+/// The player region: the one that has `player_state`. After traveling,
+/// the old region can still hold a stale copy while it's reconnecting, so
+/// a live region wins.
+fn player_region(data: &HashMap<i64, RegionData>, states: &HashMap<i64, RelayState>) -> Option<i64> {
+    data.iter()
+        .filter(|(_, d)| d.signed_in.is_some())
+        .max_by_key(|(r, _)| states.get(r) == Some(&RelayState::Live))
+        .map(|(r, _)| *r)
 }
 
 /// A region that refuses for good (not mirrored): left out.

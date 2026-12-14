@@ -40,7 +40,7 @@ pub enum RelayState {
     Unavailable(String),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NetEvent {
     /// The player's rows below are sent when they change (every region
     /// update re-sends its data). The first XP list is a snapshot.

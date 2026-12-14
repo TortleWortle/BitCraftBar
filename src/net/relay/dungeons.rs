@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::Feed;
+use super::{Feed, Regions};
+use crate::net::NetEvent;
 use super::tables::{
     AbilityState, ActiveBuffState, AttackTimer, BuildingState, CombatDimensionState, DimensionDescriptionState,
     DimensionNetworkState, DungeonState, EnemyAiParamsDesc, EnemyState, InteriorNetworkDesc, InteriorPlayerCountState,
@@ -31,6 +32,12 @@ pub(super) fn queries(_u: &str) -> Vec<String> {
     // in one of these.
     q.push("SELECT * FROM combat_dimension_state".to_string());
     q
+}
+
+/// Merge rule: dungeons stay in their region; a player near a region's
+/// edge can be close to the next region's.
+pub(in crate::net) fn merge_dungeons(regions: &Regions) -> Option<NetEvent> {
+    Some(NetEvent::Dungeons(regions.merge_by(|d| &d.dungeons, |d| d.id.as_str())))
 }
 
 impl Feed {
